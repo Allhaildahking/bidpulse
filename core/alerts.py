@@ -1,0 +1,209 @@
+"""Idempotent alert scheduling and Resend delivery."""
+import html
+import json
+import os
+from datetime import datetime, time, timedelta
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
+
+from django.db import transaction
+from django.utils import timezone
+
+from core.models import Alert, AlertItem, ClientProfile, Match, Subscription
+
+RESEND_URL = "https://api.resend.com/emails"
+MAX_ATTEMPTS = 5
+
+
+class AlertDeliveryError(Exception):
+    pass
+
+
+def _active_plan(user):
+    subscription = user.subscriptions.filter(
+        status__in=[Subscription.Status.TRIALING, Subscription.Status.ACTIVE]
+    ).order_by("-created_at").first()
+    if not subscription:
+        return Subscription.Plan.STARTER
+    return subscription.plan
+
+
+def _recipient(profile):
+    user = profile.user
+    return (user.notification_email or user.email or "").strip()
+
+
+def _local_day_start(now, tz):
+    local_date = timezone.localtime(now, tz).date()
+    return datetime.combine(local_date, time.min, tzinfo=tz), local_date
+
+
+def queue_profile_alerts(now=None):
+    """Queue Pro/Agency urgent alerts and Starter daily digests without duplicate keys."""
+    now = now or timezone.now()
+    counts = {"profiles_checked": 0, "alerts_created": 0, "items_added": 0}
+    profiles = ClientProfile.objects.filter(
+        is_active=True, archived_at__isnull=True, user__email_notifications_enabled=True
+    ).select_related("user").prefetch_related("filters")
+
+    for profile in profiles.iterator(chunk_size=100):
+        recipient = _recipient(profile)
+        if not recipient:
+            continue
+        counts["profiles_checked"] += 1
+        tz = ZoneInfo(profile.user.timezone or "America/New_York")
+        day_start, local_date = _local_day_start(now, tz)
+        matches = Match.objects.filter(
+            profile=profile, status=Match.Status.ACTIVE, matched_at__gte=day_start, matched_at__lte=now
+        ).select_related("notice").order_by("matched_at", "id")
+        plan = _active_plan(profile.user)
+
+        if plan in {Subscription.Plan.PRO, Subscription.Plan.AGENCY}:
+            for match in matches:
+                key = f"urgent:{profile.id}:{match.id}"
+                alert, created = Alert.objects.get_or_create(
+                    idempotency_key=key,
+                    defaults={
+                        "profile": profile,
+                        "kind": Alert.Kind.URGENT,
+                        "recipient_email": recipient,
+                        "scheduled_for": now,
+                    },
+                )
+                counts["alerts_created"] += int(created)
+                if alert.status in {Alert.Status.PENDING, Alert.Status.FAILED}:
+                    _, item_created = AlertItem.objects.get_or_create(alert=alert, match=match)
+                    counts["items_added"] += int(item_created)
+        else:
+            # Starter digest is released at 08:00 in the user's own timezone.
+            if timezone.localtime(now, tz).time() < time(8, 0) or not matches.exists():
+                continue
+            key = f"digest:{profile.id}:{local_date.isoformat()}"
+            alert, created = Alert.objects.get_or_create(
+                idempotency_key=key,
+                defaults={
+                    "profile": profile,
+                    "kind": Alert.Kind.DIGEST,
+                    "recipient_email": recipient,
+                    "scheduled_for": now,
+                },
+            )
+            counts["alerts_created"] += int(created)
+            if alert.status in {Alert.Status.PENDING, Alert.Status.FAILED}:
+                for match in matches:
+                    _, item_created = AlertItem.objects.get_or_create(alert=alert, match=match)
+                    counts["items_added"] += int(item_created)
+    return counts
+
+
+def _email_content(alert):
+    items = list(alert.items.select_related("match__notice").order_by("match__matched_at"))
+    if not items:
+        raise AlertDeliveryError("Alert has no items.")
+    urgent = alert.kind == Alert.Kind.URGENT
+    subject = ("New procurement match: " if urgent else "Your BidPulse daily opportunities: ") + alert.profile.name
+    rows = []
+    text_rows = []
+    for item in items:
+        notice = item.match.notice
+        title = notice.title or "Untitled opportunity"
+        link = notice.ui_link or "https://sam.gov/search/"
+        deadline = timezone.localtime(notice.response_deadline).strftime("%Y-%m-%d %H:%M %Z") if notice.response_deadline else "Not provided"
+        agency = notice.agency_name or "Agency not listed"
+        rows.append(
+            "<li><a href=\"" + html.escape(link, quote=True) + "\">" + html.escape(title) +
+            "</a><br>" + html.escape(agency) + " · " + html.escape(notice.solicitation_number or "No solicitation number") +
+            "<br>Response deadline: " + html.escape(deadline) + "</li>"
+        )
+        text_rows.append(f"- {title}\n  {agency} | {notice.solicitation_number or 'No solicitation number'}\n  Deadline: {deadline}\n  {link}")
+    heading = "A new opportunity matched your profile." if urgent else "Here are today's matched opportunities."
+    html_body = (
+        "<div style=\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">"
+        "<h2>BidPulse</h2><p>" + html.escape(heading) + "</p><h3>" +
+        html.escape(alert.profile.name) + "</h3><ul>" + "".join(rows) +
+        "</ul><p>Review opportunities and deadlines on SAM.gov before submitting.</p></div>"
+    )
+    text_body = f"BidPulse\n{heading}\nProfile: {alert.profile.name}\n\n" + "\n\n".join(text_rows)
+    return subject, html_body, text_body
+
+
+def send_resend_email(alert, *, api_key=None, from_email=None, opener=urlopen):
+    api_key = api_key or os.environ.get("RESEND_API_KEY")
+    from_email = from_email or os.environ.get("RESEND_FROM_EMAIL")
+    if not api_key or not from_email:
+        raise AlertDeliveryError("RESEND_API_KEY and RESEND_FROM_EMAIL must be configured.")
+    subject, html_body, text_body = _email_content(alert)
+    payload = {
+        "from": from_email,
+        "to": [alert.recipient_email],
+        "subject": subject,
+        "html": html_body,
+        "text": text_body,
+    }
+    request = Request(
+        RESEND_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Idempotency-Key": alert.idempotency_key,
+        },
+        method="POST",
+    )
+    try:
+        with opener(request, timeout=20) as response:
+            status = response.status
+            body = json.loads(response.read() or b"{}")
+    except HTTPError as exc:
+        raise AlertDeliveryError(f"Resend returned HTTP {exc.code}.") from exc
+    except (URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+        raise AlertDeliveryError(f"Resend request failed ({type(exc).__name__}).") from exc
+    if status not in {200, 201} or not body.get("id"):
+        raise AlertDeliveryError("Resend did not confirm email acceptance.")
+    return body["id"]
+
+
+def deliver_pending_alerts(*, limit=50, sender=send_resend_email, now=None):
+    """Claim alerts transactionally, send outside the lock, and persist outcomes."""
+    now = now or timezone.now()
+    counts = {"sent": 0, "failed": 0, "skipped": 0}
+    stale_before = now - timedelta(minutes=20)
+    Alert.objects.filter(status=Alert.Status.SENDING, updated_at__lt=stale_before).update(status=Alert.Status.PENDING)
+
+    alert_ids = list(
+        Alert.objects.filter(
+            status__in=[Alert.Status.PENDING, Alert.Status.FAILED],
+            attempt_count__lt=MAX_ATTEMPTS,
+        ).order_by("scheduled_for", "created_at").values_list("id", flat=True)[:limit]
+    )
+    for alert_id in alert_ids:
+        with transaction.atomic():
+            alert = Alert.objects.select_for_update().get(pk=alert_id)
+            if alert.status not in {Alert.Status.PENDING, Alert.Status.FAILED} or alert.attempt_count >= MAX_ATTEMPTS:
+                counts["skipped"] += 1
+                continue
+            alert.status = Alert.Status.SENDING
+            alert.attempt_count += 1
+            alert.last_error = ""
+            alert.save(update_fields=["status", "attempt_count", "last_error", "updated_at"])
+        try:
+            sender(alert)
+        except Exception as exc:
+            alert.status = Alert.Status.FAILED
+            alert.last_error = str(exc)[:1000]
+            alert.save(update_fields=["status", "last_error", "updated_at"])
+            counts["failed"] += 1
+        else:
+            alert.status = Alert.Status.SENT
+            alert.sent_at = timezone.now()
+            alert.last_error = ""
+            alert.save(update_fields=["status", "sent_at", "last_error", "updated_at"])
+            counts["sent"] += 1
+    return counts
+
+
+def process_alerts(now=None):
+    queued = queue_profile_alerts(now=now)
+    delivered = deliver_pending_alerts(now=now)
+    return {"queued": queued, "delivery": delivered}
