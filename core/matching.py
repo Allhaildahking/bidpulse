@@ -14,7 +14,6 @@ def phrase_matches(text: str, phrase: str) -> bool:
     if not phrase:
         return False
 
-    escaped = re.escape(phrase)
-    escaped = re.sub(r"\\\s+", r"\\s+", escaped)
+    escaped = r"\s+".join(re.escape(part) for part in phrase.split())
     pattern = rf"(?<!\w){escaped}(?!\w)"
     return re.search(pattern, text or "", flags=re.IGNORECASE | re.UNICODE) is not None
