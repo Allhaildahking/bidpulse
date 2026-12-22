@@ -12,7 +12,7 @@ from core.sam_gov import SamGovError, ingest_opportunities, normalize_sam_notice
 def sample_payload(notice_id="SAM-1", **overrides):
     data = {
         "noticeId": notice_id, "title": "IT support services", "solicitationNumber": "ABC-123",
-        "fullParentPathName": "DEPARTMENT OF DEFENSE.ARMY", "type": "Solicitation",
+        "fullParentPathName": "DEPARTMENT OF DEFENSE.ARMY", "subtier": "DEPARTMENT OF DEFENSE", "type": "Solicitation",
         "baseType": "Solicitation", "postedDate": "2026-12-20",
         "responseDeadLine": "2027-01-20T17:00:00Z", "naicsCode": "541512",
         "active": "Yes", "uiLink": "https://sam.gov/opp/example/view",
@@ -27,7 +27,7 @@ class SamGovNormalizationTests(TestCase):
     def test_maps_fields_and_preserves_raw_payload(self):
         normalized = normalize_sam_notice(sample_payload())
         self.assertEqual(normalized["notice_type"], "Solicitation")
-        self.assertEqual(normalized["agency_name"], "DEPARTMENT OF DEFENSE.ARMY")
+        self.assertEqual(normalized["agency_name"], "DEPARTMENT OF DEFENSE")
         self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.VALID)
         self.assertEqual(normalized["latest_payload"]["noticeId"], "SAM-1")
 
