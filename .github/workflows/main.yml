@@ -19,18 +19,4 @@ jobs:
             --data-urlencode "limit=5" \
             --data-urlencode "offset=0")
 
-          echo "$RESPONSE" | jq '{
-            totalRecords,
-            limit,
-            offset,
-            recordsReturned: (.opportunities | length),
-            sample: [.opportunities[:2][] | {
-              title,
-              noticeId,
-              type,
-              naicsCode,
-              postedDate,
-              reponseDeadLine
-            }]
-          }'
-          
+          echo "$RESPONSE" | jq . 
