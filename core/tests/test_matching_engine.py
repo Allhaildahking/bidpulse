@@ -1,4 +1,4 @@
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.test import TestCase
 from django.utils import timezone
@@ -14,7 +14,7 @@ class MatchingEngineTests(TestCase):
         self.notice = Notice.objects.create(
             sam_notice_id="N-1", title="Enterprise IT support", agency_name="Department of Defense",
             notice_type="Solicitation", posted_date="2026-12-20",
-            response_deadline=timezone.now() + timezone.timedelta(days=20),
+            response_deadline=timezone.now() + timedelta(days=20),
             naics_code="541512", deadline_status=Notice.DeadlineStatus.VALID,
         )
 
