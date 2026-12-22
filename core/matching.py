@@ -110,7 +110,7 @@ def evaluate_and_sync_match(profile, notice, now=None):
 def evaluate_notice_against_active_profiles(notice, now=None):
     counts = {"evaluated": 0, "created": 0, "active": 0}
     profiles = ClientProfile.objects.filter(is_active=True, archived_at__isnull=True).select_related("user").prefetch_related("filters")
-    for profile in profiles.iterator():
+    for profile in profiles.iterator(chunk_size=200):
         existed = Match.objects.filter(profile=profile, notice=notice).exists()
         match, result = evaluate_and_sync_match(profile, notice, now=now)
         counts["evaluated"] += 1
