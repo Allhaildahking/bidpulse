@@ -39,6 +39,10 @@ class SamGovNormalizationTests(TestCase):
         normalized = normalize_sam_notice(sample_payload(responseDeadLine=""))
         self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.MISSING)
 
+    def test_malformed_deadline_is_invalid_not_missing(self):
+        normalized = normalize_sam_notice(sample_payload(responseDeadLine="not-a-date"))
+        self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.INVALID)
+
     def test_upsert_is_idempotent_and_versions_material_changes(self):
         first, created = upsert_sam_notice(sample_payload())
         second, created_again = upsert_sam_notice(sample_payload())
