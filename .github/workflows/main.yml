@@ -13,11 +13,11 @@ jobs:
         run: |
           RESPONSE=$(curl -sS -G "https://api.sam.gov/opportunities/v2/search" \
             --data-urlencode "api_key=$SAM_API_KEY" \
-            --data-urlencode "postedFrom=12/21/2026" \
+            --data-urlencode "postedFrom=09/24/2026" \
             --data-urlencode "postedTo=12/22/2026" \
             --data-urlencode "ptype=p,o" \
-            --data-urlencode "limit=5" \
-            --data-urlencode "offset=5")
+            --data-urlencode "limit=1000" \
+            --data-urlencode "offset=0")
 
           echo "$RESPONSE" | jq '{
             totalRecords,
