@@ -1,0 +1,87 @@
+import json
+from datetime import datetime, timezone as dt_timezone
+from unittest.mock import patch
+
+from django.test import TestCase
+from django.utils import timezone
+
+from core.alerts import deliver_pending_alerts, queue_profile_alerts, send_resend_email
+from core.models import Alert, AlertItem, ClientProfile, Match, Notice, Subscription, User
+
+
+class AlertPipelineTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="alerts-user", email="owner@example.com", password="test-pass-123",
+            timezone="America/New_York",
+        )
+        self.profile = ClientProfile.objects.create(user=self.user, name="Federal IT")
+        self.notice = Notice.objects.create(
+            sam_notice_id="ALERT-1", title="IT modernization services",
+            agency_name="Department of Defense", notice_type="Solicitation",
+            ui_link="https://sam.gov/opp/example/view",
+        )
+        self.now = datetime(2026, 12, 23, 15, 0, tzinfo=dt_timezone.utc)
+        self.match = Match.objects.create(
+            profile=self.profile, notice=self.notice, status=Match.Status.ACTIVE,
+            matched_at=self.now, last_evaluated_at=self.now,
+        )
+
+    def test_starter_gets_one_daily_digest_with_idempotent_items(self):
+        first = queue_profile_alerts(now=self.now)
+        second = queue_profile_alerts(now=self.now)
+        self.assertEqual(first["alerts_created"], 1)
+        self.assertEqual(second["alerts_created"], 0)
+        alert = Alert.objects.get()
+        self.assertEqual(alert.kind, Alert.Kind.DIGEST)
+        self.assertEqual(alert.idempotency_key, f"digest:{self.profile.id}:2026-12-23")
+        self.assertEqual(alert.items.count(), 1)
+
+    def test_pro_gets_urgent_alert_instead_of_digest(self):
+        Subscription.objects.create(
+            user=self.user, plan=Subscription.Plan.PRO, status=Subscription.Status.ACTIVE
+        )
+        queue_profile_alerts(now=self.now)
+        alert = Alert.objects.get()
+        self.assertEqual(alert.kind, Alert.Kind.URGENT)
+        self.assertEqual(alert.idempotency_key, f"urgent:{self.profile.id}:{self.match.id}")
+
+    def test_notifications_disabled_prevents_alert_creation(self):
+        self.user.email_notifications_enabled = False
+        self.user.save(update_fields=["email_notifications_enabled"])
+        queue_profile_alerts(now=self.now)
+        self.assertEqual(Alert.objects.count(), 0)
+
+    def test_missing_resend_credentials_leave_alert_pending(self):
+        queue_profile_alerts(now=self.now)
+        with patch.dict("os.environ", {}, clear=True):
+            result = deliver_pending_alerts(now=self.now)
+        alert = Alert.objects.get()
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(alert.status, Alert.Status.PENDING)
+        self.assertEqual(alert.attempt_count, 0)
+
+    def test_resend_request_uses_idempotency_key_and_confirms_acceptance(self):
+        queue_profile_alerts(now=self.now)
+        alert = Alert.objects.get()
+        captured = {}
+
+        def fake_open(request, timeout):
+            captured["authorization"] = request.get_header("Authorization")
+            captured["idempotency"] = request.get_header("Idempotency-key")
+            captured["payload"] = json.loads(request.data.decode())
+            class Response:
+                status = 200
+                def __enter__(self): return self
+                def __exit__(self, *args): pass
+                def read(self): return b'{"id":"email_test_123"}'
+            return Response()
+
+        message_id = send_resend_email(
+            alert, api_key="unit-test-key", from_email="alerts@example.com", opener=fake_open
+        )
+        self.assertEqual(message_id, "email_test_123")
+        self.assertEqual(captured["authorization"], "Bearer unit-test-key")
+        self.assertEqual(captured["idempotency"], alert.idempotency_key)
+        self.assertEqual(captured["payload"]["to"], ["owner@example.com"])
+        self.assertIn("IT modernization", captured["payload"]["text"])
