@@ -118,3 +118,15 @@ def evaluate_notice_against_active_profiles(notice, now=None):
             counts["active"] += 1
             counts["created"] += int(not existed)
     return counts
+
+
+def reevaluate_profile_matches(profile, now=None):
+    """Re-evaluate every stored match after a profile's filters change, preserving history."""
+    now = now or timezone.now()
+    existing_matches = Match.objects.filter(profile=profile).select_related("notice")
+    counts = {"evaluated": 0, "active": 0, "inactive": 0}
+    for match in existing_matches.iterator(chunk_size=200):
+        _, result = evaluate_and_sync_match(profile, match.notice, now=now)
+        counts["evaluated"] += 1
+        counts["active" if result.matched else "inactive"] += 1
+    return counts
