@@ -139,7 +139,11 @@ def _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=urlopen):
                 body = response.read()
             break
         except HTTPError as exc:
-            if exc.code in {429, 500, 502, 503, 504} and attempt < 2:
+            if exc.code == 429:
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                suffix = f" Retry-After: {retry_after}." if retry_after else ""
+                raise SamGovError(f"SAM.gov rate limit reached.{suffix}") from exc
+            if exc.code in {500, 502, 503, 504} and attempt < 2:
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
                 try:
                     delay = min(max(int(retry_after), 1), 30) if retry_after else 2 ** attempt
