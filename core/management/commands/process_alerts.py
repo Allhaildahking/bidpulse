@@ -9,7 +9,7 @@ class Command(BaseCommand):
         parser.add_argument("--limit", type=int, default=50)
 
     def handle(self, *args, **options):
-        result = process_alerts()
+        result = process_alerts(limit=options['limit'])
         self.stdout.write(
             f"Profiles checked: {result['queued']['profiles_checked']}; "
             f"alerts created: {result['queued']['alerts_created']}; "
