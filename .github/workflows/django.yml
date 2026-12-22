@@ -13,6 +13,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      DJANGO_DEBUG: "true"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
