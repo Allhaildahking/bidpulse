@@ -168,6 +168,11 @@ def deliver_pending_alerts(*, limit=50, sender=send_resend_email, now=None):
     """Claim alerts transactionally, send outside the lock, and persist outcomes."""
     now = now or timezone.now()
     counts = {"sent": 0, "failed": 0, "skipped": 0}
+    if sender is send_resend_email and (not os.environ.get("RESEND_API_KEY") or not os.environ.get("RESEND_FROM_EMAIL")):
+        counts["skipped"] = Alert.objects.filter(
+            status__in=[Alert.Status.PENDING, Alert.Status.FAILED], attempt_count__lt=MAX_ATTEMPTS
+        ).count()
+        return counts
     stale_before = now - timedelta(minutes=20)
     Alert.objects.filter(status=Alert.Status.SENDING, updated_at__lt=stale_before).update(status=Alert.Status.PENDING)
 
