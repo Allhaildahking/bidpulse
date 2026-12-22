@@ -1,0 +1,321 @@
+from django.conf import settings
+from django.contrib.auth.models import AbstractUser
+from django.db import models
+from django.db.models import Q
+from django.utils import timezone
+
+
+class User(AbstractUser):
+    timezone = models.CharField(max_length=64, default="America/New_York")
+    notification_email = models.EmailField(blank=True)
+    email_notifications_enabled = models.BooleanField(default=True)
+
+    def __str__(self):
+        return self.email or self.username
+
+
+class Subscription(models.Model):
+    class Plan(models.TextChoices):
+        STARTER = "starter", "Starter"
+        PRO = "pro", "Pro"
+        AGENCY = "agency", "Agency"
+
+    class Status(models.TextChoices):
+        TRIALING = "trialing", "Trialing"
+        ACTIVE = "active", "Active"
+        PAST_DUE = "past_due", "Past due"
+        CANCELLED = "cancelled", "Cancelled"
+        EXPIRED = "expired", "Expired"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="subscriptions")
+    plan = models.CharField(max_length=16, choices=Plan.choices, default=Plan.STARTER)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.TRIALING)
+    current_period_start = models.DateTimeField(null=True, blank=True)
+    current_period_end = models.DateTimeField(null=True, blank=True)
+    provider = models.CharField(max_length=32, blank=True)
+    provider_customer_id = models.CharField(max_length=128, blank=True)
+    provider_subscription_id = models.CharField(max_length=128, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=Q(status__in=["trialing", "active", "past_due"]),
+                name="one_current_subscription_per_user",
+            ),
+        ]
+
+    @property
+    def profile_limit(self):
+        return {self.Plan.STARTER: 3, self.Plan.PRO: 15, self.Plan.AGENCY: 50}[self.plan]
+
+    @property
+    def urgent_alerts_enabled(self):
+        return self.plan in {self.Plan.PRO, self.Plan.AGENCY} and self.status in {
+            self.Status.TRIALING, self.Status.ACTIVE
+        }
+
+    def __str__(self):
+        return f"{self.user_id}: {self.plan} ({self.status})"
+
+
+class ClientProfile(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="client_profiles")
+    name = models.CharField(max_length=160)
+    description = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    archived_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "name"],
+                condition=Q(archived_at__isnull=True),
+                name="unique_unarchived_profile_name_per_user",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class ProfileFilter(models.Model):
+    class FilterType(models.TextChoices):
+        NAICS = "naics", "NAICS"
+        AGENCY = "agency", "Agency"
+        INCLUDE_KEYWORD = "include_keyword", "Include keyword"
+        EXCLUDE_KEYWORD = "exclude_keyword", "Exclude keyword"
+        DEADLINE_FROM = "deadline_from", "Deadline from"
+        DEADLINE_TO = "deadline_to", "Deadline to"
+
+    profile = models.ForeignKey(ClientProfile, on_delete=models.CASCADE, related_name="filters")
+    filter_type = models.CharField(max_length=24, choices=FilterType.choices)
+    value = models.CharField(max_length=255)
+    normalized_value = models.CharField(max_length=255, editable=False)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["filter_type", "normalized_value"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["profile", "filter_type", "normalized_value"],
+                name="unique_normalized_profile_filter",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["profile", "filter_type"]),
+            models.Index(fields=["filter_type", "normalized_value"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        value = " ".join(self.value.split())
+        self.value = value
+        self.normalized_value = value.casefold()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.profile_id}: {self.filter_type}={self.value}"
+
+
+class Notice(models.Model):
+    class DeadlineStatus(models.TextChoices):
+        UNKNOWN = "unknown", "Unknown"
+        VALID = "valid", "Valid"
+        MISSING = "missing", "Missing"
+        INVALID = "invalid", "Invalid"
+
+    sam_notice_id = models.CharField(max_length=64, unique=True)
+    solicitation_number = models.CharField(max_length=128, blank=True)
+    title = models.TextField()
+    agency_name = models.CharField(max_length=512, blank=True)
+    notice_type = models.CharField(max_length=32, blank=True)
+    base_type = models.CharField(max_length=64, blank=True)
+    posted_date = models.DateField(null=True, blank=True)
+    response_deadline = models.DateTimeField(null=True, blank=True)
+    naics_code = models.CharField(max_length=16, blank=True)
+    is_active = models.BooleanField(default=True)
+    ui_link = models.URLField(max_length=2048, blank=True)
+    description_url = models.URLField(max_length=2048, blank=True)
+    set_aside = models.CharField(max_length=128, blank=True)
+    set_aside_code = models.CharField(max_length=32, blank=True)
+    deadline_status = models.CharField(
+        max_length=12, choices=DeadlineStatus.choices, default=DeadlineStatus.UNKNOWN
+    )
+    latest_payload = models.JSONField(default=dict, blank=True)
+    first_seen_at = models.DateTimeField(default=timezone.now)
+    last_seen_at = models.DateTimeField(default=timezone.now)
+    source_updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["posted_date"]),
+            models.Index(fields=["response_deadline"]),
+            models.Index(fields=["naics_code"]),
+            models.Index(fields=["is_active", "notice_type"]),
+        ]
+
+    def __str__(self):
+        return f"{self.sam_notice_id}: {self.title[:80]}"
+
+
+class NoticeVersion(models.Model):
+    notice = models.ForeignKey(Notice, on_delete=models.PROTECT, related_name="versions")
+    fingerprint = models.CharField(max_length=64)
+    material_data = models.JSONField(default=dict)
+    raw_payload = models.JSONField(default=dict)
+    observed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-observed_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["notice", "fingerprint"], name="unique_notice_material_version"),
+        ]
+        indexes = [models.Index(fields=["notice", "-observed_at"])]
+
+    def __str__(self):
+        return f"{self.notice_id}@{self.fingerprint[:12]}"
+
+
+class Match(models.Model):
+    class Status(models.TextChoices):
+        ACTIVE = "active", "Active"
+        EXPIRED = "expired", "Expired"
+        WITHDRAWN = "withdrawn", "Withdrawn"
+        NO_LONGER_MATCHES = "no_longer_matches", "No longer matches"
+        INVALID_NOTICE = "invalid_notice", "Invalid notice"
+
+    profile = models.ForeignKey(ClientProfile, on_delete=models.PROTECT, related_name="matches")
+    notice = models.ForeignKey(Notice, on_delete=models.PROTECT, related_name="matches")
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.ACTIVE)
+    matched_at = models.DateTimeField(default=timezone.now)
+    last_evaluated_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["profile", "notice"], name="unique_profile_notice_match"),
+        ]
+        indexes = [
+            models.Index(fields=["profile", "status", "-matched_at"]),
+            models.Index(fields=["notice", "status"]),
+        ]
+
+    def __str__(self):
+        return f"profile={self.profile_id}, notice={self.notice_id}, {self.status}"
+
+
+class Alert(models.Model):
+    class Kind(models.TextChoices):
+        DIGEST = "digest", "Digest"
+        URGENT = "urgent", "Urgent"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        SENDING = "sending", "Sending"
+        SENT = "sent", "Sent"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    profile = models.ForeignKey(ClientProfile, on_delete=models.PROTECT, related_name="alerts")
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
+    idempotency_key = models.CharField(max_length=255, unique=True)
+    recipient_email = models.EmailField()
+    scheduled_for = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    attempt_count = models.PositiveIntegerField(default=0)
+    last_error = models.TextField(blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["status", "scheduled_for"])]
+
+    def __str__(self):
+        return f"{self.kind}:{self.idempotency_key}"
+
+
+class AlertItem(models.Model):
+    alert = models.ForeignKey(Alert, on_delete=models.CASCADE, related_name="items")
+    match = models.ForeignKey(Match, on_delete=models.PROTECT, related_name="alert_items")
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["alert", "match"], name="unique_match_per_alert"),
+        ]
+
+    def __str__(self):
+        return f"alert={self.alert_id}, match={self.match_id}"
+
+
+class IngestionRun(models.Model):
+    class Status(models.TextChoices):
+        RUNNING = "running", "Running"
+        SUCCEEDED = "succeeded", "Succeeded"
+        PARTIAL = "partial", "Partial"
+        FAILED = "failed", "Failed"
+
+    feed_key = models.CharField(max_length=64, default="sam_opportunities_p_o")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.RUNNING)
+    posted_from = models.DateField()
+    posted_to = models.DateField()
+    total_records_reported = models.PositiveIntegerField(default=0)
+    records_seen = models.PositiveIntegerField(default=0)
+    notices_created = models.PositiveIntegerField(default=0)
+    notices_updated = models.PositiveIntegerField(default=0)
+    pages_fetched = models.PositiveIntegerField(default=0)
+    error_detail = models.TextField(blank=True)
+    started_at = models.DateTimeField(default=timezone.now)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-started_at"]
+
+    def __str__(self):
+        return f"{self.feed_key} {self.started_at:%Y-%m-%d %H:%M} ({self.status})"
+
+
+class ProfileBackfillRun(models.Model):
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        SUCCEEDED = "succeeded", "Succeeded"
+        PARTIAL = "partial", "Partial"
+        FAILED = "failed", "Failed"
+
+    profile = models.ForeignKey(ClientProfile, on_delete=models.PROTECT, related_name="backfill_runs")
+    posted_from = models.DateField()
+    posted_to = models.DateField()
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.QUEUED)
+    records_evaluated = models.PositiveIntegerField(default=0)
+    matches_created = models.PositiveIntegerField(default=0)
+    error_detail = models.TextField(blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class PollingState(models.Model):
+    feed_key = models.CharField(max_length=64, unique=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    next_poll_at = models.DateTimeField(null=True, blank=True)
+    failure_count = models.PositiveIntegerField(default=0)
+    lease_expires_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.feed_key
