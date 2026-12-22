@@ -140,6 +140,8 @@ class ProfileFilter(models.Model):
         value = " ".join((self.value or "").split())
         if not value:
             raise ValidationError({"value": "This filter value cannot be empty."})
+        self.value = value
+        self.normalized_value = unicodedata.normalize("NFKC", value).casefold()
         if self.filter_type == self.FilterType.NAICS and not re.fullmatch(r"\d{6}", value):
             raise ValidationError({"value": "NAICS filters must contain exactly six digits."})
         if self.filter_type in {self.FilterType.DEADLINE_FROM, self.FilterType.DEADLINE_TO}:
