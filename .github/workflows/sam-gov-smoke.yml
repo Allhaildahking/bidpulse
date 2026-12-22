@@ -1,0 +1,79 @@
+name: SAM.gov live smoke test
+
+on:
+  push:
+    branches: ["ops/sam-gov-live-smoke"]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify SAM.gov API access (one-record request)
+        env:
+          SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          from datetime import datetime, timedelta, timezone
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          api_key = os.environ.get("SAM_API_KEY")
+          if not api_key:
+              print("SMOKE_TEST_FAILED: SAM_API_KEY secret is unavailable.")
+              sys.exit(2)
+
+          today = datetime.now(timezone.utc).date()
+          yesterday = today - timedelta(days=1)
+          params = {
+              "api_key": api_key,
+              "postedFrom": yesterday.strftime("%m/%d/%Y"),
+              "postedTo": today.strftime("%m/%d/%Y"),
+              "ptype": "p,o",
+              "limit": 1,
+              "offset": 0,
+          }
+          request = Request(
+              "https://api.sam.gov/opportunities/v2/search?" + urlencode(params),
+              headers={"Accept": "application/json", "User-Agent": "BidPulse-live-smoke/0.1"},
+          )
+          try:
+              with urlopen(request, timeout=25) as response:
+                  status = response.status
+                  payload = json.loads(response.read())
+          except HTTPError as exc:
+              print(f"SMOKE_TEST_FAILED: SAM.gov HTTP status {exc.code}.")
+              sys.exit(1)
+          except (URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+              print(f"SMOKE_TEST_FAILED: request/response error ({type(exc).__name__}).")
+              sys.exit(1)
+          except Exception as exc:
+              print(f"SMOKE_TEST_FAILED: unexpected error ({type(exc).__name__}).")
+              sys.exit(1)
+
+          records = payload.get("opportunitiesData")
+          total = payload.get("totalRecords")
+          if status != 200 or not isinstance(records, list) or not isinstance(total, int):
+              print("SMOKE_TEST_FAILED: response did not match the expected SAM.gov schema.")
+              sys.exit(1)
+
+          first_has_id = bool(records and records[0].get("noticeId"))
+          print("SMOKE_TEST_PASSED")
+          print(f"http_status={status}")
+          print(f"total_records_reported={total}")
+          print(f"records_returned={len(records)}")
+          print(f"first_record_has_notice_id={str(first_has_id).lower()}")
+          if records and not first_has_id:
+              print("SMOKE_TEST_FAILED: first result is missing noticeId.")
+              sys.exit(1)
+          PY
