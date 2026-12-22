@@ -14,6 +14,14 @@ class ProfileFilterValidationTests(SimpleTestCase):
         item = ProfileFilter(profile_id=1, filter_type=ProfileFilter.FilterType.NAICS, value="541512")
         item.clean()
 
+    def test_clean_normalizes_filter_value_before_constraint_validation(self):
+        item = ProfileFilter(
+            profile_id=1, filter_type=ProfileFilter.FilterType.AGENCY, value="  DEPARTMENT   OF DEFENSE "
+        )
+        item.clean()
+        self.assertEqual(item.normalized_value, "department of defense")
+        self.assertEqual(item.value, "DEPARTMENT OF DEFENSE")
+
     def test_deadline_filter_requires_iso_date(self):
         item = ProfileFilter(
             profile_id=1, filter_type=ProfileFilter.FilterType.DEADLINE_FROM, value="12/22/2026"
