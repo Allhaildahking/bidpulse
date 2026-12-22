@@ -1,12 +1,13 @@
 import json
 from datetime import date
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
-
-from django.test import TestCase
 from unittest.mock import patch
 
+from django.test import TestCase
+
 from core.models import IngestionRun, Notice, NoticeVersion
-from core.sam_gov import SamGovError, ingest_opportunities, normalize_sam_notice, upsert_sam_notice
+from core.sam_gov import SamGovError, _fetch_page, ingest_opportunities, normalize_sam_notice, upsert_sam_notice
 
 
 def sample_payload(notice_id="SAM-1", **overrides):
@@ -90,3 +91,11 @@ class SamGovIngestionTests(TestCase):
     def test_rejects_window_over_one_year(self):
         with self.assertRaises(ValueError):
             ingest_opportunities(date(2025, 1, 1), date(2026, 1, 2), api_key="test-key")
+
+    def test_rate_limit_is_not_retried(self):
+        def rate_limited(request, timeout):
+            raise HTTPError(request.full_url, 429, "Too Many Requests", {"Retry-After": "60"}, None)
+        with patch("core.sam_gov.time.sleep") as sleeper:
+            with self.assertRaisesRegex(SamGovError, "rate limit"):
+                _fetch_page("test-key", date(2026, 12, 20), date(2026, 12, 21), 0, 100, opener=rate_limited)
+        sleeper.assert_not_called()
