@@ -77,7 +77,7 @@ def normalize_sam_notice(payload):
     else:
         notice_type = raw_type
 
-    agency = (payload.get("fullParentPathName") or payload.get("subtier") or payload.get("department") or "").strip()
+    agency = (payload.get("subtier") or payload.get("department") or payload.get("fullParentPathName") or "").strip()
     return {
         "sam_notice_id": notice_id,
         "solicitation_number": str(payload.get("solicitationNumber") or "")[:128],
