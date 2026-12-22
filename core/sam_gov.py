@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import time
-from datetime import date, datetime, timezone as dt_timezone
+from datetime import date, datetime, timedelta, timezone as dt_timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -222,7 +222,7 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         state.last_success_at = timezone.now()
         state.failure_count = 0
         state.last_error = ""
-        state.next_poll_at = timezone.now()
+        state.next_poll_at = timezone.now() + timedelta(minutes=30)
         state.save(update_fields=["last_success_at", "failure_count", "last_error", "next_poll_at", "updated_at"])
         return run
     except Exception as exc:
