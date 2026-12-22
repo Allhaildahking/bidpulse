@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test:
@@ -33,44 +33,11 @@ jobs:
       - name: Run Django system checks
         run: python manage.py check
 
+      - name: Check migration state
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: Apply migrations
+        run: python manage.py migrate --noinput
+
       - name: Run tests
         run: python manage.py test
-
-  generate_migrations:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feat/django-foundation'
-    runs-on: ubuntu-latest
-    needs: test
-    concurrency:
-      group: migration-generation-${{ github.ref }}
-      cancel-in-progress: false
-    env:
-      DJANGO_DEBUG: "true"
-    steps:
-      - name: Check out latest feature branch
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }}
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Generate migrations
-        run: python manage.py makemigrations core
-
-      - name: Commit generated migrations
-        run: |
-          if [ -n "$(git status --porcelain core/migrations)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add core/migrations
-            git commit -m "build: generate initial Django migrations"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-          else
-            echo "Migrations are already up to date."
-          fi
