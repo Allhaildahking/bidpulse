@@ -109,7 +109,7 @@ def _email_content(alert):
         notice = item.match.notice
         title = notice.title or "Untitled opportunity"
         link = notice.ui_link or "https://sam.gov/search/"
-        deadline = timezone.localtime(notice.response_deadline).strftime("%Y-%m-%d %H:%M %Z") if notice.response_deadline else "Not provided"
+        deadline = timezone.localtime(notice.response_deadline, ZoneInfo(alert.profile.user.timezone or "America/New_York")).strftime("%Y-%m-%d %H:%M %Z") if notice.response_deadline else "Not provided"
         agency = notice.agency_name or "Agency not listed"
         rows.append(
             "<li><a href=\"" + html.escape(link, quote=True) + "\">" + html.escape(title) +
