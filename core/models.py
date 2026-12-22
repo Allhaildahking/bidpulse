@@ -2,11 +2,29 @@ from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.db import models
 from django.db.models import Q
+from django.core.exceptions import ValidationError
 from django.utils import timezone
+from django.utils.dateparse import parse_date
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import re
+import unicodedata
+
+
+def validate_timezone(value):
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValidationError("Enter a valid IANA timezone, such as America/New_York.")
 
 
 class User(AbstractUser):
-    timezone = models.CharField(max_length=64, default="America/New_York")
+    timezone = models.CharField(
+        max_length=64, default="America/New_York", validators=[validate_timezone]
+    )
+
+    def clean(self):
+        super().clean()
+        validate_timezone(self.timezone)
     notification_email = models.EmailField(blank=True)
     email_notifications_enabled = models.BooleanField(default=True)
 
@@ -106,16 +124,49 @@ class ProfileFilter(models.Model):
                 fields=["profile", "filter_type", "normalized_value"],
                 name="unique_normalized_profile_filter",
             ),
+            models.UniqueConstraint(
+                fields=["profile", "filter_type"],
+                condition=Q(filter_type__in=["deadline_from", "deadline_to"]),
+                name="one_deadline_bound_per_profile",
+            ),
         ]
         indexes = [
             models.Index(fields=["profile", "filter_type"]),
             models.Index(fields=["filter_type", "normalized_value"]),
         ]
 
+    def clean(self):
+        super().clean()
+        value = " ".join((self.value or "").split())
+        if not value:
+            raise ValidationError({"value": "This filter value cannot be empty."})
+        if self.filter_type == self.FilterType.NAICS and not re.fullmatch(r"\\d{6}", value):
+            raise ValidationError({"value": "NAICS filters must contain exactly six digits."})
+        if self.filter_type in {self.FilterType.DEADLINE_FROM, self.FilterType.DEADLINE_TO}:
+            parsed = parse_date(value)
+            if parsed is None:
+                raise ValidationError({"value": "Deadline filters must use YYYY-MM-DD."})
+            other_type = (
+                self.FilterType.DEADLINE_TO
+                if self.filter_type == self.FilterType.DEADLINE_FROM
+                else self.FilterType.DEADLINE_FROM
+            )
+            other = self.profile.filters.filter(filter_type=other_type).exclude(pk=self.pk).first()
+            if other and other.value:
+                other_date = parse_date(other.value)
+                if other_date:
+                    invalid = (
+                        self.filter_type == self.FilterType.DEADLINE_FROM and parsed > other_date
+                    ) or (
+                        self.filter_type == self.FilterType.DEADLINE_TO and parsed < other_date
+                    )
+                    if invalid:
+                        raise ValidationError({"value": "Deadline start must not be after deadline end."})
+
     def save(self, *args, **kwargs):
         value = " ".join(self.value.split())
         self.value = value
-        self.normalized_value = value.casefold()
+        self.normalized_value = unicodedata.normalize("NFKC", value).casefold()
         super().save(*args, **kwargs)
 
     def __str__(self):
