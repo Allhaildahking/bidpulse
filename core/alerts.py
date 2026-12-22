@@ -203,7 +203,7 @@ def deliver_pending_alerts(*, limit=50, sender=send_resend_email, now=None):
     return counts
 
 
-def process_alerts(now=None):
+def process_alerts(now=None, limit=50):
     queued = queue_profile_alerts(now=now)
-    delivered = deliver_pending_alerts(now=now)
+    delivered = deliver_pending_alerts(now=now, limit=limit)
     return {"queued": queued, "delivery": delivered}
