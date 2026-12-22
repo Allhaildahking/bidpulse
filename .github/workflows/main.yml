@@ -17,7 +17,7 @@ jobs:
             --data-urlencode "postedTo=12/22/2026" \
             --data-urlencode "ptype=p,o" \
             --data-urlencode "limit=5" \
-            --data-urlencode "offset=0")
+            --data-urlencode "offset=5")
 
           echo "$RESPONSE" | jq '{
             totalRecords,
