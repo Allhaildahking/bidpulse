@@ -68,7 +68,7 @@ class AlertPipelineTests(TestCase):
 
         def fake_open(request, timeout):
             captured["authorization"] = request.get_header("Authorization")
-            captured["idempotency"] = request.get_header("Idempotency-key")
+            captured["idempotency"] = request.get_header("Idempotency-Key")
             captured["payload"] = json.loads(request.data.decode())
             class Response:
                 status = 200
