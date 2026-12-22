@@ -1,0 +1,36 @@
+
+name: Test SAM.gov API
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-sam-api:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Test SAM.gov connection
+        env:
+          SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
+        run: |
+          RESPONSE=$(curl -sS -G "https://api.sam.gov/opportunities/v2/search" \
+            --data-urlencode "api_key=$SAM_API_KEY" \
+            --data-urlencode "postedFrom=12/21/2026" \
+            --data-urlencode "postedTo=12/22/2026" \
+            --data-urlencode "limit=5" \
+            --data-urlencode "offset=0")
+
+          echo "$RESPONSE" | jq '{
+            totalRecords,
+            limit,
+            offset,
+            recordsReturned: (.opportunities | length),
+            sample: [.opportunities[:2][] | {
+              title,
+              noticeId,
+              type,
+              naicsCode,
+              postedDate,
+              reponseDeadLine
+            }]
+          }'
+          
