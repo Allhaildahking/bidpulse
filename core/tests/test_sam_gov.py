@@ -1,0 +1,88 @@
+import json
+from datetime import date
+from urllib.parse import parse_qs, urlparse
+
+from django.test import TestCase
+from unittest.mock import patch
+
+from core.models import IngestionRun, Notice, NoticeVersion
+from core.sam_gov import SamGovError, ingest_opportunities, normalize_sam_notice, upsert_sam_notice
+
+
+def sample_payload(notice_id="SAM-1", **overrides):
+    data = {
+        "noticeId": notice_id, "title": "IT support services", "solicitationNumber": "ABC-123",
+        "fullParentPathName": "DEPARTMENT OF DEFENSE.ARMY", "type": "Solicitation",
+        "baseType": "Solicitation", "postedDate": "2026-12-20",
+        "responseDeadLine": "2027-01-20T17:00:00Z", "naicsCode": "541512",
+        "active": "Yes", "uiLink": "https://sam.gov/opp/example/view",
+        "description": "https://sam.gov/api/prod/opportunities/v1/noticedesc?noticeid=SAM-1",
+        "setAside": "", "setAsideCode": "",
+    }
+    data.update(overrides)
+    return data
+
+
+class SamGovNormalizationTests(TestCase):
+    def test_maps_fields_and_preserves_raw_payload(self):
+        normalized = normalize_sam_notice(sample_payload())
+        self.assertEqual(normalized["notice_type"], "Solicitation")
+        self.assertEqual(normalized["agency_name"], "DEPARTMENT OF DEFENSE.ARMY")
+        self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.VALID)
+        self.assertEqual(normalized["latest_payload"]["noticeId"], "SAM-1")
+
+    def test_deadline_before_posted_date_is_invalid(self):
+        normalized = normalize_sam_notice(sample_payload(responseDeadLine="2026-12-19T10:00:00Z"))
+        self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.INVALID)
+
+    def test_missing_deadline_is_explicit(self):
+        normalized = normalize_sam_notice(sample_payload(responseDeadLine=""))
+        self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.MISSING)
+
+    def test_upsert_is_idempotent_and_versions_material_changes(self):
+        first, created = upsert_sam_notice(sample_payload())
+        second, created_again = upsert_sam_notice(sample_payload())
+        self.assertTrue(created)
+        self.assertFalse(created_again)
+        self.assertEqual(first.pk, second.pk)
+        self.assertEqual(Notice.objects.count(), 1)
+        self.assertEqual(NoticeVersion.objects.count(), 1)
+        upsert_sam_notice(sample_payload(title="Updated IT support"))
+        self.assertEqual(NoticeVersion.objects.count(), 2)
+        self.assertEqual(Notice.objects.get().title, "Updated IT support")
+
+
+class SamGovIngestionTests(TestCase):
+    def test_paginates_and_records_counters(self):
+        pages = [
+            {"totalRecords": 2, "opportunitiesData": [sample_payload("SAM-1")]},
+            {"totalRecords": 2, "opportunitiesData": [sample_payload("SAM-2")]},
+        ]
+
+        def fake_open(request, timeout):
+            offset = int(parse_qs(urlparse(request.full_url).query)["offset"][0])
+            body = json.dumps(pages[offset]).encode()
+            class Response:
+                def __enter__(self): return self
+                def __exit__(self, *args): pass
+                def read(self): return body
+            return Response()
+
+        run = ingest_opportunities(
+            date(2026, 12, 20), date(2026, 12, 21), api_key="test-key",
+            limit=1, max_pages=5, opener=fake_open, sleep=lambda _: None,
+        )
+        self.assertEqual(run.status, IngestionRun.Status.SUCCEEDED)
+        self.assertEqual(run.records_seen, 2)
+        self.assertEqual(run.notices_created, 2)
+        self.assertEqual(Notice.objects.count(), 2)
+
+    def test_missing_api_key_fails_without_creating_run(self):
+        with patch.dict("os.environ", {}, clear=True):
+            with self.assertRaises(SamGovError):
+                ingest_opportunities(date(2026, 12, 20), date(2026, 12, 21), api_key="")
+        self.assertEqual(IngestionRun.objects.count(), 0)
+
+    def test_rejects_window_over_one_year(self):
+        with self.assertRaises(ValueError):
+            ingest_opportunities(date(2025, 1, 1), date(2026, 1, 2), api_key="test-key")
