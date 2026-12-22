@@ -19,8 +19,8 @@ def phrase_matches(text: str, phrase: str) -> bool:
     phrase = " ".join((phrase or "").split())
     if not phrase:
         return False
-    escaped = r"\\s+".join(re.escape(part) for part in phrase.split())
-    return re.search(rf"(?<!\\w){escaped}(?!\\w)", text or "", flags=re.IGNORECASE | re.UNICODE) is not None
+    escaped = r"\s+".join(re.escape(part) for part in phrase.split())
+    return re.search(rf"(?<!\w){escaped}(?!\w)", text or "", flags=re.IGNORECASE | re.UNICODE) is not None
 
 
 @dataclass(frozen=True)
