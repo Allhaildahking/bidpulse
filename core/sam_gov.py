@@ -1,0 +1,213 @@
+"""SAM.gov Opportunities Public API v2 ingestion."""
+import hashlib
+import json
+import os
+import time
+from datetime import date, datetime, timezone as dt_timezone
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from django.db import transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_date, parse_datetime
+
+from core.matching import evaluate_notice_against_active_profiles
+from core.models import IngestionRun, Notice, NoticeVersion, PollingState
+
+API_URL = "https://api.sam.gov/opportunities/v2/search"
+FEED_KEY = "sam_opportunities_p_o"
+MATERIAL_FIELDS = ("solicitationNumber", "title", "fullParentPathName", "type", "baseType",
+                   "postedDate", "responseDeadLine", "naicsCode", "active", "uiLink",
+                   "description", "setAside", "setAsideCode")
+
+
+class SamGovError(Exception):
+    pass
+
+
+def _parse_posted_date(value):
+    return parse_date(str(value)[:10]) if value else None
+
+
+def _parse_deadline(value):
+    if not value:
+        return None
+    raw = str(value).strip().replace("Z", "+00:00")
+    parsed = parse_datetime(raw)
+    if parsed is None:
+        for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%Y-%m-%d %H:%M:%S"):
+            try:
+                parsed = datetime.strptime(raw, fmt)
+                break
+            except ValueError:
+                pass
+    if parsed is None:
+        return None
+    return parsed.replace(tzinfo=dt_timezone.utc) if timezone.is_naive(parsed) else parsed
+
+
+def _material(payload):
+    return {key: payload.get(key) for key in MATERIAL_FIELDS}
+
+
+def _fingerprint(material):
+    raw = json.dumps(material, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def normalize_sam_notice(payload):
+    notice_id = str(payload.get("noticeId") or "").strip()
+    if not notice_id:
+        raise SamGovError("SAM.gov record is missing noticeId.")
+    deadline = _parse_deadline(payload.get("responseDeadLine") or payload.get("responseDeadline"))
+    posted = _parse_posted_date(payload.get("postedDate"))
+    deadline_status = Notice.DeadlineStatus.MISSING if not deadline else Notice.DeadlineStatus.VALID
+    if deadline and posted and deadline.date() < posted:
+        deadline_status = Notice.DeadlineStatus.INVALID
+
+    raw_active = payload.get("active", True)
+    active = raw_active if isinstance(raw_active, bool) else str(raw_active).strip().casefold() not in {"false", "no", "0", "inactive"}
+    raw_type = str(payload.get("type") or payload.get("baseType") or "").strip()
+    lowered = raw_type.casefold()
+    if "presolicitation" in lowered or "pre-solicitation" in lowered:
+        notice_type = "Presolicitation"
+    elif "solicitation" in lowered:
+        notice_type = "Solicitation"
+    else:
+        notice_type = raw_type
+
+    agency = (payload.get("fullParentPathName") or payload.get("subtier") or payload.get("department") or "").strip()
+    return {
+        "sam_notice_id": notice_id,
+        "solicitation_number": str(payload.get("solicitationNumber") or "")[:128],
+        "title": str(payload.get("title") or "").strip(),
+        "agency_name": agency[:512],
+        "notice_type": notice_type[:32],
+        "base_type": str(payload.get("baseType") or "")[:64],
+        "posted_date": posted,
+        "response_deadline": deadline,
+        "naics_code": str(payload.get("naicsCode") or "")[:16],
+        "is_active": active,
+        "ui_link": str(payload.get("uiLink") or "")[:2048],
+        "description_url": str(payload.get("description") or "")[:2048],
+        "set_aside": str(payload.get("setAside") or "")[:128],
+        "set_aside_code": str(payload.get("setAsideCode") or "")[:32],
+        "deadline_status": deadline_status,
+        "latest_payload": payload,
+        "last_seen_at": timezone.now(),
+    }
+
+
+@transaction.atomic
+def upsert_sam_notice(payload):
+    values = normalize_sam_notice(payload)
+    notice, created = Notice.objects.select_for_update().get_or_create(
+        sam_notice_id=values["sam_notice_id"], defaults=values
+    )
+    if not created:
+        for field, value in values.items():
+            setattr(notice, field, value)
+        notice.save()
+
+    material = _material(payload)
+    NoticeVersion.objects.get_or_create(
+        notice=notice, fingerprint=_fingerprint(material),
+        defaults={"material_data": material, "raw_payload": payload},
+    )
+    evaluate_notice_against_active_profiles(notice)
+    return notice, created
+
+
+def _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=urlopen):
+    params = {
+        "api_key": api_key,
+        "postedFrom": posted_from.strftime("%m/%d/%Y"),
+        "postedTo": posted_to.strftime("%m/%d/%Y"),
+        "ptype": "p,o",
+        "limit": limit,
+        "offset": offset,
+    }
+    request = Request(f"{API_URL}?{urlencode(params)}", headers={"Accept": "application/json", "User-Agent": "BidPulse/0.1"})
+    try:
+        with opener(request, timeout=30) as response:
+            body = response.read()
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:1000]
+        raise SamGovError(f"SAM.gov returned HTTP {exc.code}: {detail}") from exc
+    except (URLError, TimeoutError) as exc:
+        raise SamGovError(f"SAM.gov request failed: {exc}") from exc
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise SamGovError("SAM.gov returned invalid JSON.") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("opportunitiesData", []), list):
+        raise SamGovError("SAM.gov response has an unexpected structure.")
+    return data
+
+
+def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, limit=1000, max_pages=2, opener=urlopen, sleep=time.sleep):
+    """Fetch a bounded window; max_pages is deliberate protection for limited daily API quotas."""
+    api_key = api_key or os.environ.get("SAM_API_KEY")
+    if not api_key:
+        raise SamGovError("SAM_API_KEY is not configured.")
+    if posted_from > posted_to:
+        raise ValueError("posted_from must be on or before posted_to.")
+    if (posted_to - posted_from).days > 365:
+        raise ValueError("SAM.gov posted date windows cannot exceed one year.")
+    if not 1 <= limit <= 1000 or max_pages < 1:
+        raise ValueError("limit must be 1-1000 and max_pages must be positive.")
+
+    run = IngestionRun.objects.create(posted_from=posted_from, posted_to=posted_to)
+    state, _ = PollingState.objects.get_or_create(feed_key=FEED_KEY)
+    state.last_attempt_at = timezone.now()
+    state.save(update_fields=["last_attempt_at", "updated_at"])
+    offset = 0
+    seen_ids = set()
+    total = 0
+    try:
+        for page_index in range(max_pages):
+            data = _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=opener)
+            run.pages_fetched += 1
+            total = int(data.get("totalRecords") or 0)
+            run.total_records_reported = total
+            records = data.get("opportunitiesData") or []
+            if not records:
+                break
+            run.records_seen += len(records)
+            for payload in records:
+                notice_id = str(payload.get("noticeId") or "")
+                if not notice_id:
+                    raise SamGovError("A returned record did not include noticeId; refusing to silently skip it.")
+                if notice_id in seen_ids:
+                    continue
+                seen_ids.add(notice_id)
+                _, created = upsert_sam_notice(payload)
+                if created:
+                    run.notices_created += 1
+                else:
+                    run.notices_updated += 1
+            offset += len(records)
+            if offset >= total or len(records) < limit:
+                break
+            if page_index + 1 < max_pages:
+                sleep(0.2)
+
+        run.status = IngestionRun.Status.SUCCEEDED if offset >= total or total == 0 else IngestionRun.Status.PARTIAL
+        run.completed_at = timezone.now()
+        run.save()
+        state.last_success_at = timezone.now()
+        state.failure_count = 0
+        state.last_error = ""
+        state.next_poll_at = timezone.now()
+        state.save(update_fields=["last_success_at", "failure_count", "last_error", "next_poll_at", "updated_at"])
+        return run
+    except Exception as exc:
+        run.status = IngestionRun.Status.FAILED if run.records_seen == 0 else IngestionRun.Status.PARTIAL
+        run.error_detail = str(exc)[:4000]
+        run.completed_at = timezone.now()
+        run.save()
+        state.failure_count += 1
+        state.last_error = str(exc)[:4000]
+        state.save(update_fields=["failure_count", "last_error", "updated_at"])
+        raise
