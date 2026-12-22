@@ -70,6 +70,8 @@ class MatchingEngineTests(TestCase):
         match, result = evaluate_and_sync_match(self.profile, self.notice)
         self.assertTrue(result.matched)
         self.add_filter(ProfileFilter.FilterType.NAICS, "999999")
+        match.refresh_from_db()
+        self.assertEqual(match.status, Match.Status.NO_LONGER_MATCHES)
         existing, result = evaluate_and_sync_match(self.profile, self.notice)
         self.assertEqual(existing.pk, match.pk)
         self.assertEqual(existing.status, Match.Status.NO_LONGER_MATCHES)
