@@ -62,7 +62,11 @@ def normalize_sam_notice(payload):
         raise SamGovError("SAM.gov record is missing noticeId.")
     deadline = _parse_deadline(payload.get("responseDeadLine") or payload.get("responseDeadline"))
     posted = _parse_posted_date(payload.get("postedDate"))
+    deadline_raw = payload.get("responseDeadLine") or payload.get("responseDeadline")
+    posted_raw = payload.get("postedDate")
     deadline_status = Notice.DeadlineStatus.MISSING if not deadline else Notice.DeadlineStatus.VALID
+    if (deadline_raw and not deadline) or (posted_raw and not posted):
+        deadline_status = Notice.DeadlineStatus.INVALID
     if deadline and posted and deadline.date() < posted:
         deadline_status = Notice.DeadlineStatus.INVALID
 
@@ -129,20 +133,35 @@ def _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=urlopen):
         "offset": offset,
     }
     request = Request(f"{API_URL}?{urlencode(params)}", headers={"Accept": "application/json", "User-Agent": "BidPulse/0.1"})
-    try:
-        with opener(request, timeout=30) as response:
-            body = response.read()
-    except HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:1000]
-        raise SamGovError(f"SAM.gov returned HTTP {exc.code}: {detail}") from exc
-    except (URLError, TimeoutError) as exc:
-        raise SamGovError(f"SAM.gov request failed: {exc}") from exc
+    for attempt in range(3):
+        try:
+            with opener(request, timeout=30) as response:
+                body = response.read()
+            break
+        except HTTPError as exc:
+            if exc.code in {429, 500, 502, 503, 504} and attempt < 2:
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                try:
+                    delay = min(max(int(retry_after), 1), 30) if retry_after else 2 ** attempt
+                except ValueError:
+                    delay = 2 ** attempt
+                time.sleep(delay)
+                continue
+            detail = exc.read().decode("utf-8", errors="replace")[:1000]
+            raise SamGovError(f"SAM.gov returned HTTP {exc.code}: {detail}") from exc
+        except (URLError, TimeoutError) as exc:
+            if attempt < 2:
+                time.sleep(2 ** attempt)
+                continue
+            raise SamGovError(f"SAM.gov request failed: {exc}") from exc
     try:
         data = json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise SamGovError("SAM.gov returned invalid JSON.") from exc
     if not isinstance(data, dict) or not isinstance(data.get("opportunitiesData", []), list):
         raise SamGovError("SAM.gov response has an unexpected structure.")
+    if "totalRecords" not in data:
+        raise SamGovError("SAM.gov response is missing totalRecords.")
     return data
 
 
