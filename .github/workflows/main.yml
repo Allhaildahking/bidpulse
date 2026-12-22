@@ -1,4 +1,3 @@
-
 name: Test SAM.gov API
 
 on:
@@ -8,7 +7,7 @@ jobs:
   test-sam-api:
     runs-on: ubuntu-latest
     steps:
-      - name: Test SAM.gov connection
+      - name: Test SAM.gov filtering and pagination
         env:
           SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
         run: |
@@ -16,7 +15,22 @@ jobs:
             --data-urlencode "api_key=$SAM_API_KEY" \
             --data-urlencode "postedFrom=12/21/2026" \
             --data-urlencode "postedTo=12/22/2026" \
+            --data-urlencode "ptype=p,o" \
             --data-urlencode "limit=5" \
             --data-urlencode "offset=0")
 
-          echo "$RESPONSE" | jq . 
+          echo "$RESPONSE" | jq '{
+            totalRecords,
+            limit,
+            offset,
+            recordsReturned: (.opportunitiesData | length),
+            sample: [.opportunitiesData[] | {
+              title,
+              noticeId,
+              type,
+              naicsCode,
+              postedDate,
+              responseDeadLine,
+              uiLink
+            }]
+          }'
