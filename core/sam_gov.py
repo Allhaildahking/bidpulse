@@ -217,8 +217,8 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         raise ValueError("posted_from must be on or before posted_to.")
     if (posted_to - posted_from).days > 365:
         raise ValueError("SAM.gov posted date windows cannot exceed one year.")
-    if not 1 <= limit <= 250 or max_pages < 1:
-        raise ValueError("limit must be 1-250 and max_pages must be positive.")
+    if not 1 <= limit <= 1000 or max_pages < 1:
+        raise ValueError("limit must be 1-1000 and max_pages must be positive.")
     if not 30 <= max_seconds <= 300:
         raise ValueError("max_seconds must be between 30 and 300.")
 
