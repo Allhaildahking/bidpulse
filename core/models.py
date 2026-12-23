@@ -40,6 +40,7 @@ class User(AbstractUser):
 
     notification_email = models.EmailField(blank=True)
     email_notifications_enabled = models.BooleanField(default=True)
+    email_verified_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return self.email or self.username
