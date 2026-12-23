@@ -10,56 +10,79 @@ from core.sam_gov import FEED_KEY, SamGovError, ingest_opportunities
 
 
 class Command(BaseCommand):
-    help = "Run one BidPulse cycle: poll SAM.gov when due, queue alerts, and deliver email."
+    help = "Run a bounded BidPulse cycle with optional ingestion-only diagnostics."
 
     def add_arguments(self, parser):
         parser.add_argument("--force-poll", action="store_true")
         parser.add_argument("--posted-days", type=int, default=2)
-        parser.add_argument("--max-pages", type=int, default=2)
-        parser.add_argument("--alert-limit", type=int, default=50)
+        parser.add_argument("--max-pages", type=int, default=1)
+        parser.add_argument("--page-size", type=int, default=250)
+        parser.add_argument("--max-seconds", type=int, default=240)
+        parser.add_argument("--skip-backfills", action="store_true")
+        parser.add_argument("--skip-alerts", action="store_true")
+        parser.add_argument("--alert-limit", type=int, default=10)
 
     def handle(self, *args, **options):
+        if not 1 <= options["posted_days"] <= 7:
+            raise ValueError("--posted-days must be between 1 and 7.")
+        if not 1 <= options["page_size"] <= 250:
+            raise ValueError("--page-size must be between 1 and 250.")
+        if not 30 <= options["max_seconds"] <= 300:
+            raise ValueError("--max-seconds must be between 30 and 300.")
+
         now = timezone.now()
         state, _ = PollingState.objects.get_or_create(feed_key=FEED_KEY)
         due = options["force_poll"] or state.next_poll_at is None or state.next_poll_at <= now
         if due:
-            if options["posted_days"] < 1 or options["posted_days"] > 7:
-                self.stderr.write(self.style.ERROR("--posted-days must be between 1 and 7."))
-                return
-            # Finish a partially fetched window before advancing to a newer one.
+            # Resume an existing window before opening a newer one.
             if state.next_offset and state.window_posted_from and state.window_posted_to:
-                posted_from = state.window_posted_from
-                posted_to = state.window_posted_to
+                posted_from, posted_to = state.window_posted_from, state.window_posted_to
             elif state.catchup_required or not state.initial_backfill_complete:
                 posted_to = now.date()
                 posted_from = posted_to - timedelta(days=89)
             else:
                 posted_to = now.date()
                 posted_from = posted_to - timedelta(days=options["posted_days"])
+            self.stdout.write(
+                f"Ingestion starting: window={posted_from}..{posted_to}, "
+                f"offset={state.next_offset}, page_size={options['page_size']}, "
+                f"page_cap={options['max_pages']}, budget={options['max_seconds']}s."
+            )
             try:
                 run = ingest_opportunities(
-                    posted_from, posted_to, max_pages=options["max_pages"]
+                    posted_from, posted_to,
+                    limit=options["page_size"],
+                    max_pages=options["max_pages"],
+                    max_seconds=options["max_seconds"],
                 )
                 self.stdout.write(
-                    f"SAM.gov {run.status}: {run.records_seen} records, "
-                    f"{run.notices_created} new, {run.notices_updated} updated."
+                    f"Ingestion {run.status}: pages={run.pages_fetched}, "
+                    f"records={run.records_seen}, created={run.notices_created}, "
+                    f"updated={run.notices_updated}."
                 )
             except (SamGovError, ValueError) as exc:
-                self.stderr.write(self.style.WARNING(f"SAM.gov poll failed: {exc}"))
+                self.stderr.write(self.style.WARNING(f"Ingestion stopped safely: {exc}"))
+                raise
         else:
             self.stdout.write("SAM.gov poll not due; next poll is scheduled.")
 
-        backfills = process_pending_backfills(limit=20)
-        self.stdout.write(
-            f"Backfills: processed={backfills['processed']}, partial={backfills['partial']}, "
-            f"succeeded={backfills['succeeded']}, failed={backfills['failed']}."
-        )
+        if options["skip_backfills"]:
+            self.stdout.write("Backfills skipped by request.")
+        else:
+            backfills = process_pending_backfills(limit=2)
+            self.stdout.write(
+                f"Backfills: processed={backfills['processed']}, partial={backfills['partial']}, "
+                f"succeeded={backfills['succeeded']}, failed={backfills['failed']}."
+            )
 
-        alerts = process_alerts(limit=options["alert_limit"])
-        self.stdout.write(
-            f"Alerts: {alerts['queued']['alerts_created']} created, "
-            f"{alerts['queued']['items_added']} items; "
-            f"email sent={alerts['delivery']['sent']}, "
-            f"failed={alerts['delivery']['failed']}, "
-            f"skipped={alerts['delivery']['skipped']}."
-        )
+        if options["skip_alerts"]:
+            self.stdout.write("Alert queue and delivery skipped by request.")
+        else:
+            alerts = process_alerts(limit=options["alert_limit"])
+            self.stdout.write(
+                f"Alerts: {alerts['queued']['alerts_created']} created, "
+                f"{alerts['queued']['items_added']} items; "
+                f"email sent={alerts['delivery']['sent']}, "
+                f"failed={alerts['delivery']['failed']}, "
+                f"skipped={alerts['delivery']['skipped']}."
+            )
