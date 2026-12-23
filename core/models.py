@@ -2,6 +2,7 @@ from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.db import models, transaction
 from django.db.models import Q
+from django.db.models.functions import Lower
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -18,6 +19,13 @@ def validate_timezone(value):
 
 
 class User(AbstractUser):
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                Lower("email"), condition=~Q(email=""), name="unique_user_email_case_insensitive"
+            ),
+        ]
+
     timezone = models.CharField(
         max_length=64, default="America/New_York", validators=[validate_timezone]
     )
