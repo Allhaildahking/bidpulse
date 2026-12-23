@@ -254,6 +254,12 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         run.completed_at = timezone.now()
         run.save()
         if completed:
+            window_days = (posted_to - posted_from).days
+            if window_days >= 89 and not state.initial_backfill_complete:
+                state.initial_backfill_complete = True
+                state.catchup_required = True
+            elif window_days >= 89 and state.initial_backfill_complete and state.catchup_required:
+                state.catchup_required = False
             state.window_posted_from = None
             state.window_posted_to = None
             state.next_offset = 0
@@ -265,7 +271,7 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         state.save(update_fields=[
             "last_success_at", "failure_count", "last_error", "next_poll_at",
             "lease_expires_at", "window_posted_from", "window_posted_to",
-            "next_offset", "updated_at",
+            "next_offset", "initial_backfill_complete", "catchup_required", "updated_at",
         ])
         return run
     except Exception as exc:
