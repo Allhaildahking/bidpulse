@@ -258,23 +258,40 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             records = data.get("opportunitiesData") or []
             if not records:
                 break
-            run.records_seen += len(records)
+            processed_count = 0
             for record_index, payload in enumerate(records, start=1):
                 if time.monotonic() >= deadline:
-                    raise SamGovError("Ingestion execution budget exhausted while processing a page; safe to resume from the last committed page.")
+                    # Every successful notice upsert has committed independently.
+                    # Resume at the first record that has not been processed.
+                    state.next_offset = offset + processed_count
+                    state.save(update_fields=["next_offset", "updated_at"])
+                    raise SamGovError(
+                        f"Ingestion budget exhausted after {processed_count}/{len(records)} "
+                        f"records; checkpoint advanced to offset {state.next_offset}."
+                    )
                 notice_id = str(payload.get("noticeId") or "")
                 if not notice_id:
                     raise SamGovError("A returned record did not include noticeId; refusing to silently skip it.")
                 if notice_id in seen_ids:
+                    processed_count += 1
                     continue
                 seen_ids.add(notice_id)
+                record_started = time.monotonic()
                 _, created = upsert_sam_notice(payload)
                 if created:
                     run.notices_created += 1
                 else:
                     run.notices_updated += 1
-                if record_index % 25 == 0:
-                    logger.info("sam_page_progress offset=%s processed=%s page_records=%s", offset, record_index, len(records))
+                processed_count += 1
+                run.records_seen += 1
+                if record_index % 5 == 0:
+                    logger.info(
+                        "sam_page_progress page_offset=%s processed=%s page_records=%s "
+                        "last_record_ms=%s elapsed_ms=%s",
+                        offset, processed_count, len(records),
+                        int((time.monotonic() - record_started) * 1000),
+                        int((time.monotonic() - (deadline - max_seconds)) * 1000),
+                    )
             offset += len(records)
             state.next_offset = offset
             state.save(update_fields=["next_offset", "updated_at"])
