@@ -102,3 +102,18 @@ class ProfileBackfillTests(TestCase):
         self.assertEqual(response.status_code, 200)
         user.refresh_from_db()
         self.assertIsNotNone(user.email_verified_at)
+
+
+    def test_unverified_user_does_not_receive_opportunity_alerts(self):
+        from core.alerts import queue_profile_alerts
+        from core.models import Alert
+        user = User.objects.create_user(username="unverified-alerts", email="pending@example.com")
+        profile = ClientProfile.objects.create(user=user, name="Unverified profile")
+        notice = Notice.objects.create(
+            sam_notice_id="UNVERIFIED-1", title="Relevant opportunity",
+            notice_type="Solicitation", posted_date=timezone.now().date(),
+            response_deadline=timezone.now() + timedelta(days=10),
+        )
+        Match.objects.create(profile=profile, notice=notice)
+        queue_profile_alerts()
+        self.assertFalse(Alert.objects.filter(profile=profile).exists())
