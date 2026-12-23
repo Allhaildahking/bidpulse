@@ -48,7 +48,8 @@ def queue_profile_alerts(now=None):
     now = now or timezone.now()
     counts = {"profiles_checked": 0, "alerts_created": 0, "items_added": 0}
     profiles = ClientProfile.objects.filter(
-        is_active=True, archived_at__isnull=True, user__email_notifications_enabled=True
+        is_active=True, archived_at__isnull=True,
+        user__email_notifications_enabled=True, user__email_verified_at__isnull=False
     ).select_related("user").prefetch_related("filters")
 
     for profile in profiles.iterator(chunk_size=100):
