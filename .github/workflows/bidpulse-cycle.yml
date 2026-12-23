@@ -22,7 +22,7 @@ concurrency:
 jobs:
   cycle:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 7
     env:
       DJANGO_DEBUG: "false"
       DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
@@ -54,5 +54,13 @@ jobs:
       - name: Apply database migrations
         run: python manage.py migrate --noinput
 
-      - name: Run scheduled BidPulse cycle
-        run: python manage.py bidpulse_cycle
+      - name: Run bounded BidPulse cycle
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            echo "Controlled ingestion diagnostic: one 100-record page; backfills and email delivery disabled."
+            python manage.py bidpulse_cycle --force-poll --page-size 100 --max-pages 1 --max-seconds 180 --skip-backfills --skip-alerts
+          else
+            python manage.py bidpulse_cycle --max-pages 1 --page-size 250 --max-seconds 240
+          fi
