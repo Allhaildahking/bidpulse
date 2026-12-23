@@ -405,6 +405,10 @@ class PollingState(models.Model):
     next_poll_at = models.DateTimeField(null=True, blank=True)
     failure_count = models.PositiveIntegerField(default=0)
     lease_expires_at = models.DateTimeField(null=True, blank=True)
+    # Resumable offset for the current posted-date polling window.
+    window_posted_from = models.DateField(null=True, blank=True)
+    window_posted_to = models.DateField(null=True, blank=True)
+    next_offset = models.PositiveIntegerField(default=0)
     last_error = models.TextField(blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
