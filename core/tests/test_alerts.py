@@ -1,11 +1,11 @@
 import json
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from unittest.mock import patch
 
 from django.test import TestCase
 from django.utils import timezone
 
-from core.alerts import deliver_pending_alerts, queue_profile_alerts, send_resend_email
+from core.alerts import _email_content, deliver_pending_alerts, queue_profile_alerts, send_resend_email
 from core.models import Alert, AlertItem, ClientProfile, Match, Notice, Subscription, User
 
 
@@ -85,3 +85,45 @@ class AlertPipelineTests(TestCase):
         self.assertEqual(captured["idempotency"], alert.idempotency_key)
         self.assertEqual(captured["payload"]["to"], ["owner@example.com"])
         self.assertIn("IT modernization", captured["payload"]["text"])
+
+
+    def test_future_scheduled_alert_is_not_delivered_early(self):
+        alert = Alert.objects.create(
+            profile=self.profile,
+            kind=Alert.Kind.URGENT,
+            idempotency_key="future-alert",
+            recipient_email="owner@example.com",
+            scheduled_for=self.now + timedelta(hours=1),
+        )
+        AlertItem.objects.create(alert=alert, match=self.match)
+        called = []
+        result = deliver_pending_alerts(
+            now=self.now, sender=lambda item: called.append(item.id)
+        )
+        alert.refresh_from_db()
+        self.assertEqual(called, [])
+        self.assertEqual(result["sent"], 0)
+        self.assertEqual(alert.status, Alert.Status.PENDING)
+        self.assertEqual(alert.attempt_count, 0)
+
+    def test_unsafe_notice_link_falls_back_to_sam_gov(self):
+        queue_profile_alerts(now=self.now)
+        alert = Alert.objects.get()
+        self.notice.ui_link = "javascript:alert(1)"
+        self.notice.save(update_fields=["ui_link"])
+        _, html_body, _ = _email_content(alert)
+        self.assertNotIn("javascript:", html_body)
+        self.assertIn("https://sam.gov/search/", html_body)
+
+    def test_unexpected_delivery_exception_is_redacted(self):
+        queue_profile_alerts(now=self.now)
+        alert = Alert.objects.get()
+
+        def fail(_):
+            raise RuntimeError("Bearer do-not-store-this-secret")
+
+        result = deliver_pending_alerts(now=self.now, sender=fail)
+        alert.refresh_from_db()
+        self.assertEqual(result["failed"], 1)
+        self.assertNotIn("do-not-store-this-secret", alert.last_error)
+        self.assertIn("RuntimeError", alert.last_error)
