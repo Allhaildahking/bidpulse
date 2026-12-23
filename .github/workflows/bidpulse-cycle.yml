@@ -1,6 +1,13 @@
 name: BidPulse scheduled ingestion and alerts
 
 on:
+  # Temporary branch-only trigger: runs when this workflow file changes on the
+  # feature branch. This avoids running ingestion on every application commit.
+  push:
+    branches:
+      - feat/django-foundation
+    paths:
+      - .github/workflows/bidpulse-cycle.yml
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
