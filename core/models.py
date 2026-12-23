@@ -389,6 +389,8 @@ class ProfileBackfillRun(models.Model):
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.QUEUED)
     records_evaluated = models.PositiveIntegerField(default=0)
     matches_created = models.PositiveIntegerField(default=0)
+    last_notice_posted_date = models.DateField(null=True, blank=True)
+    last_notice_pk = models.PositiveBigIntegerField(null=True, blank=True)
     error_detail = models.TextField(blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
