@@ -5,7 +5,7 @@ import os
 import time
 from datetime import date, datetime, timedelta, timezone as dt_timezone
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from django.db import transaction
@@ -45,6 +45,20 @@ def _parse_deadline(value):
     if parsed is None:
         return None
     return parsed.replace(tzinfo=dt_timezone.utc) if timezone.is_naive(parsed) else parsed
+
+
+def _safe_sam_url(value):
+    """Accept only HTTPS URLs on SAM.gov domains for outbound email links."""
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(str(value).strip())
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() != "https" or not (host == "sam.gov" or host.endswith(".sam.gov")):
+        return ""
+    return str(value).strip()[:2048]
 
 
 def _material(payload):
@@ -93,8 +107,8 @@ def normalize_sam_notice(payload):
         "response_deadline": deadline,
         "naics_code": str(payload.get("naicsCode") or "")[:16],
         "is_active": active,
-        "ui_link": str(payload.get("uiLink") or "")[:2048],
-        "description_url": str(payload.get("description") or "")[:2048],
+        "ui_link": _safe_sam_url(payload.get("uiLink")),
+        "description_url": _safe_sam_url(payload.get("description")),
         "set_aside": str(payload.get("setAside") or "")[:128],
         "set_aside_code": str(payload.get("setAsideCode") or "")[:32],
         "deadline_status": deadline_status,
@@ -151,13 +165,14 @@ def _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=urlopen):
                     delay = 2 ** attempt
                 time.sleep(delay)
                 continue
-            detail = exc.read().decode("utf-8", errors="replace")[:1000]
-            raise SamGovError(f"SAM.gov returned HTTP {exc.code}: {detail}") from exc
+            # Do not persist upstream response bodies: they are untrusted and may echo request data.
+            raise SamGovError(f"SAM.gov returned HTTP {exc.code}.") from exc
         except (URLError, TimeoutError) as exc:
             if attempt < 2:
                 time.sleep(2 ** attempt)
                 continue
-            raise SamGovError(f"SAM.gov request failed: {exc}") from exc
+            # URLError text can contain the full request URL, including the SAM API key.
+            raise SamGovError(f"SAM.gov request failed ({type(exc).__name__}).") from exc
     try:
         data = json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
