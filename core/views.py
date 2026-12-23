@@ -2,6 +2,9 @@ from datetime import timedelta
 
 from django.contrib import messages
 from django.contrib.auth import login
+from django.core import signing
+from django.core.signing import BadSignature, SignatureExpired
+from django.http import HttpResponseBadRequest
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.http import HttpResponseForbidden
@@ -165,3 +168,23 @@ def account_delete(request):
     logout(request)
     user.delete()
     return redirect("signup")
+
+
+
+def unsubscribe(request, token):
+    try:
+        payload = signing.loads(
+            token, salt="bidpulse.email.unsubscribe", max_age=365 * 24 * 60 * 60
+        )
+    except (BadSignature, SignatureExpired):
+        return HttpResponseBadRequest("This unsubscribe link is invalid or expired.")
+    user_id = payload.get("uid")
+    from core.models import User
+    user = User.objects.filter(pk=user_id).first()
+    if not user:
+        return render(request, "core/unsubscribed.html")
+    if request.method == "POST":
+        user.email_notifications_enabled = False
+        user.save(update_fields=["email_notifications_enabled"])
+        return render(request, "core/unsubscribed.html")
+    return render(request, "core/unsubscribe_confirm.html", {"token": token})
