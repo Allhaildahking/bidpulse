@@ -25,8 +25,13 @@ class Command(BaseCommand):
             if options["posted_days"] < 1 or options["posted_days"] > 7:
                 self.stderr.write(self.style.ERROR("--posted-days must be between 1 and 7."))
                 return
-            posted_to = now.date()
-            posted_from = posted_to - timedelta(days=options["posted_days"])
+            # Finish a partially fetched window before advancing to a newer one.
+            if state.next_offset and state.window_posted_from and state.window_posted_to:
+                posted_from = state.window_posted_from
+                posted_to = state.window_posted_to
+            else:
+                posted_to = now.date()
+                posted_from = posted_to - timedelta(days=options["posted_days"])
             try:
                 run = ingest_opportunities(
                     posted_from, posted_to, max_pages=options["max_pages"]
