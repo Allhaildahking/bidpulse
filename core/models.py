@@ -411,6 +411,8 @@ class PollingState(models.Model):
     window_posted_from = models.DateField(null=True, blank=True)
     window_posted_to = models.DateField(null=True, blank=True)
     next_offset = models.PositiveIntegerField(default=0)
+    initial_backfill_complete = models.BooleanField(default=False)
+    catchup_required = models.BooleanField(default=False)
     last_error = models.TextField(blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
