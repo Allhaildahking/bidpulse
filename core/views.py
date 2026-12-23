@@ -11,6 +11,7 @@ from django.http import HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
+from django.views.decorators.csrf import csrf_exempt
 
 from core.backfill import queue_profile_backfill
 from core.forms import AccountSettingsForm, ClientProfileForm, ProfileFilterForm, SignUpForm
@@ -171,6 +172,7 @@ def account_delete(request):
 
 
 
+@csrf_exempt
 def unsubscribe(request, token):
     try:
         payload = signing.loads(
