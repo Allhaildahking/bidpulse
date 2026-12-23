@@ -196,10 +196,17 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
     if not 1 <= limit <= 1000 or max_pages < 1:
         raise ValueError("limit must be 1-1000 and max_pages must be positive.")
 
-    run = IngestionRun.objects.create(posted_from=posted_from, posted_to=posted_to)
     state, _ = PollingState.objects.get_or_create(feed_key=FEED_KEY)
-    state.last_attempt_at = timezone.now()
-    state.save(update_fields=["last_attempt_at", "updated_at"])
+    with transaction.atomic():
+        state = PollingState.objects.select_for_update().get(pk=state.pk)
+        lease_now = timezone.now()
+        if state.lease_expires_at and state.lease_expires_at > lease_now:
+            raise SamGovError("A SAM.gov ingestion cycle is already running.")
+        state.last_attempt_at = lease_now
+        state.lease_expires_at = lease_now + timedelta(minutes=10)
+        state.save(update_fields=["last_attempt_at", "lease_expires_at", "updated_at"])
+
+    run = IngestionRun.objects.create(posted_from=posted_from, posted_to=posted_to)
     offset = 0
     seen_ids = set()
     total = 0
@@ -238,7 +245,11 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         state.failure_count = 0
         state.last_error = ""
         state.next_poll_at = timezone.now() + timedelta(minutes=30)
-        state.save(update_fields=["last_success_at", "failure_count", "last_error", "next_poll_at", "updated_at"])
+        state.lease_expires_at = None
+        state.save(update_fields=[
+            "last_success_at", "failure_count", "last_error", "next_poll_at",
+            "lease_expires_at", "updated_at",
+        ])
         return run
     except Exception as exc:
         run.status = IngestionRun.Status.FAILED if run.records_seen == 0 else IngestionRun.Status.PARTIAL
@@ -247,5 +258,6 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         run.save()
         state.failure_count += 1
         state.last_error = str(exc)[:4000]
-        state.save(update_fields=["failure_count", "last_error", "updated_at"])
+        state.lease_expires_at = None
+        state.save(update_fields=["failure_count", "last_error", "lease_expires_at", "updated_at"])
         raise
