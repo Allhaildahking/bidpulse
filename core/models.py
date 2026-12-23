@@ -1,6 +1,6 @@
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q
 from django.core.exceptions import ValidationError
 from django.utils import timezone
@@ -25,6 +25,11 @@ class User(AbstractUser):
     def clean(self):
         super().clean()
         validate_timezone(self.timezone)
+
+    def save(self, *args, **kwargs):
+        validate_timezone(self.timezone)
+        return super().save(*args, **kwargs)
+
     notification_email = models.EmailField(blank=True)
     email_notifications_enabled = models.BooleanField(default=True)
 
@@ -98,6 +103,36 @@ class ClientProfile(models.Model):
             ),
         ]
 
+    def save(self, *args, **kwargs):
+        # Serialize profile creation per user so concurrent requests cannot exceed the plan cap.
+        with transaction.atomic():
+            if self.user_id and self.archived_at is None:
+                User.objects.select_for_update().only("pk").get(pk=self.user_id)
+                existing = None
+                if self.pk:
+                    existing = ClientProfile.objects.filter(pk=self.pk).values(
+                        "user_id", "archived_at"
+                    ).first()
+                needs_limit_check = (
+                    existing is None
+                    or existing["user_id"] != self.user_id
+                    or existing["archived_at"] is not None
+                )
+                if needs_limit_check:
+                    subscription = Subscription.objects.filter(
+                        user_id=self.user_id,
+                        status__in=[Subscription.Status.TRIALING, Subscription.Status.ACTIVE],
+                    ).order_by("-created_at").first()
+                    limit = subscription.profile_limit if subscription else 3
+                    current_count = ClientProfile.objects.filter(
+                        user_id=self.user_id, archived_at__isnull=True
+                    ).exclude(pk=self.pk).count()
+                    if current_count >= limit:
+                        raise ValidationError(
+                            f"Your current plan allows {limit} unarchived client profiles."
+                        )
+            return super().save(*args, **kwargs)
+
     def __str__(self):
         return self.name
 
@@ -166,10 +201,13 @@ class ProfileFilter(models.Model):
                         raise ValidationError({"value": "Deadline start must not be after deadline end."})
 
     def save(self, *args, **kwargs):
-        value = " ".join(self.value.split())
+        value = " ".join((self.value or "").split())
         self.value = value
         self.normalized_value = unicodedata.normalize("NFKC", value).casefold()
-        super().save(*args, **kwargs)
+        # Django does not call model validation automatically on save().
+        self.clean_fields()
+        self.clean()
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.profile_id}: {self.filter_type}={self.value}"
