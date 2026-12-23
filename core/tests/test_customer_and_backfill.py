@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
+from django.core import signing
 
 from core.backfill import queue_profile_backfill, run_profile_backfill
 from core.models import ClientProfile, Match, Notice, ProfileBackfillRun, Subscription, User
@@ -82,3 +83,22 @@ class ProfileBackfillTests(TestCase):
     def test_backfill_enforces_maximum_days(self):
         with self.assertRaises(ValueError):
             queue_profile_backfill(self.profile, days=91)
+
+
+    def test_signed_unsubscribe_disables_future_alerts(self):
+        user = User.objects.create_user(username="unsub-user", email="unsub@example.com")
+        token = signing.dumps({"uid": user.pk}, salt="bidpulse.email.unsubscribe")
+        response = self.client.post(reverse("unsubscribe", kwargs={"token": token}))
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        self.assertFalse(user.email_notifications_enabled)
+
+    def test_signed_email_verification_enables_alert_eligibility(self):
+        user = User.objects.create_user(username="verify-user", email="verify@example.com")
+        token = signing.dumps(
+            {"uid": user.pk, "email": user.email.casefold()}, salt="bidpulse.email.verify"
+        )
+        response = self.client.get(reverse("verify_email", kwargs={"token": token}))
+        self.assertEqual(response.status_code, 200)
+        user.refresh_from_db()
+        self.assertIsNotNone(user.email_verified_at)
