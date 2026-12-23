@@ -29,6 +29,12 @@ def signup(request):
             profile = ClientProfile.objects.create(user=user, name="My first profile")
             queue_profile_backfill(profile, days=90)
         login(request, user)
+        try:
+            from core.accounts import send_verification_email
+            send_verification_email(user)
+            messages.info(request, "Check your inbox to verify your email. Opportunity alerts stay off until verification.")
+        except Exception:
+            messages.warning(request, "Your account is ready, but email verification could not be sent yet. Configure the sender and resend from Settings.")
         messages.success(request, "Your BidPulse account is ready. Your first profile is being matched against recent notices.")
         return redirect("profile_detail", profile_id=profile.pk)
     return render(request, "core/signup.html", {"form": form})
@@ -142,8 +148,14 @@ def filter_delete(request, profile_id, filter_id):
 def account_settings(request):
     form = AccountSettingsForm(request.POST or None, instance=request.user)
     if request.method == "POST" and form.is_valid():
-        form.save()
+        previous_email = request.user.email
+        user = form.save()
+        if user.email.casefold() != previous_email.casefold():
+            user.email_verified_at = None
+            user.save(update_fields=["email_verified_at"])
         messages.success(request, "Account settings updated.")
+        if user.email and not user.email_verified_at:
+            messages.info(request, "Verify your email before opportunity alerts can be sent.")
         return redirect("account_settings")
     return render(request, "core/account_settings.html", {"form": form})
 
@@ -190,3 +202,37 @@ def unsubscribe(request, token):
         user.save(update_fields=["email_notifications_enabled"])
         return render(request, "core/unsubscribed.html")
     return render(request, "core/unsubscribe_confirm.html", {"token": token})
+
+
+
+@login_required
+@require_POST
+def resend_verification(request):
+    if request.user.email_verified_at:
+        messages.info(request, "Your email is already verified.")
+        return redirect("account_settings")
+    try:
+        from core.accounts import send_verification_email
+        send_verification_email(request.user)
+    except Exception:
+        messages.error(request, "Verification email could not be sent. Check the sender configuration and try again.")
+    else:
+        messages.success(request, "Verification email sent. Check your inbox.")
+    return redirect("account_settings")
+
+
+def verify_email(request, token):
+    try:
+        payload = signing.loads(
+            token, salt="bidpulse.email.verify", max_age=24 * 60 * 60
+        )
+    except (BadSignature, SignatureExpired):
+        return render(request, "core/verify_email.html", {"valid": False})
+    from core.models import User
+    user = User.objects.filter(pk=payload.get("uid")).first()
+    if not user or user.email.casefold() != str(payload.get("email", "")).casefold():
+        return render(request, "core/verify_email.html", {"valid": False})
+    if not user.email_verified_at:
+        user.email_verified_at = timezone.now()
+        user.save(update_fields=["email_verified_at"])
+    return render(request, "core/verify_email.html", {"valid": True})
