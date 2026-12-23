@@ -4,7 +4,7 @@ BidPulse monitors SAM.gov solicitation and presolicitation notices, matches them
 
 ## Current status
 
-The Django foundation and owner-approved data model are being built on the `feat/django-foundation` branch. This is not production-ready yet. Do not deploy until the initial migration, ingestion tests, matching tests, authentication, and email delivery have been reviewed.
+The Django backend foundation, SAM.gov ingestion, matching engine, profile plan caps, and email alert pipeline are implemented on `feat/django-foundation`. This is **not production-ready**: the current URL configuration exposes Django Admin only; customer signup/dashboard/profile management, historical backfill, complete resumable polling, privacy controls, billing, and production deployment remain outstanding. See [the engineering audit](docs/ENGINEERING_AUDIT_2026-12-23.md).
 
 ## Stack
 
@@ -12,7 +12,7 @@ The Django foundation and owner-approved data model are being built on the `feat
 - Django 5.2
 - PostgreSQL (SQLite is used only as a local development fallback)
 - SAM.gov Opportunities Public API v2
-- Resend for transactional email (to be integrated)
+- Resend for transactional email (integration implemented; verified sender and production credentials still required)
 
 ## Local setup
 
