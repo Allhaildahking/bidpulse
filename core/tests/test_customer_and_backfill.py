@@ -1,0 +1,84 @@
+from datetime import timedelta
+
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from core.backfill import queue_profile_backfill, run_profile_backfill
+from core.models import ClientProfile, Match, Notice, ProfileBackfillRun, Subscription, User
+
+
+class CustomerApplicationTests(TestCase):
+    def test_signup_creates_starter_account_and_first_profile(self):
+        response = self.client.post(reverse("signup"), {
+            "username": "consultant",
+            "email": "consultant@example.com",
+            "timezone": "America/New_York",
+            "password1": "A-strong-password-921!",
+            "password2": "A-strong-password-921!",
+        })
+        self.assertEqual(response.status_code, 302)
+        user = User.objects.get(username="consultant")
+        self.assertTrue(user.subscriptions.filter(plan=Subscription.Plan.STARTER).exists())
+        self.assertEqual(user.client_profiles.count(), 1)
+        self.assertTrue(ProfileBackfillRun.objects.filter(profile__user=user).exists())
+
+    def test_dashboard_requires_authentication(self):
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("login"), response.url)
+
+    def test_user_cannot_open_another_users_profile(self):
+        owner = User.objects.create_user(username="owner", password="test-password-123")
+        other = User.objects.create_user(username="other", password="test-password-123")
+        profile = ClientProfile.objects.create(user=owner, name="Private client")
+        self.client.force_login(other)
+        response = self.client.get(reverse("profile_detail", args=[profile.pk]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_account_deletion_removes_private_rows_and_keeps_shared_notice(self):
+        user = User.objects.create_user(username="delete-me", password="test-password-123")
+        profile = ClientProfile.objects.create(user=user, name="Client")
+        notice = Notice.objects.create(
+            sam_notice_id="SHARED-1", title="Public notice", notice_type="Solicitation",
+            posted_date=timezone.now().date(), response_deadline=timezone.now() + timedelta(days=10),
+        )
+        Match.objects.create(profile=profile, notice=notice)
+        Subscription.objects.create(user=user)
+        self.client.force_login(user)
+        response = self.client.post(reverse("account_delete"), {"password": "test-password-123"})
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(User.objects.filter(pk=user.pk).exists())
+        self.assertTrue(Notice.objects.filter(pk=notice.pk).exists())
+
+
+class ProfileBackfillTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="backfill-user", password="test-password-123")
+        self.profile = ClientProfile.objects.create(user=self.user, name="Backfill profile")
+        today = timezone.now().date()
+        self.notices = [
+            Notice.objects.create(
+                sam_notice_id=f"BF-{i}", title=f"Opportunity {i}",
+                notice_type="Solicitation", posted_date=today - timedelta(days=i),
+                response_deadline=timezone.now() + timedelta(days=30),
+            )
+            for i in range(3)
+        ]
+        self.run = queue_profile_backfill(self.profile, days=90)
+
+    def test_backfill_resumes_across_batches_without_duplicates(self):
+        first = run_profile_backfill(self.run, batch_size=1)
+        self.assertEqual(first.status, ProfileBackfillRun.Status.PARTIAL)
+        first.refresh_from_db()
+        second = run_profile_backfill(first, batch_size=1)
+        self.assertEqual(second.status, ProfileBackfillRun.Status.PARTIAL)
+        second.refresh_from_db()
+        third = run_profile_backfill(second, batch_size=1)
+        self.assertEqual(third.status, ProfileBackfillRun.Status.SUCCEEDED)
+        self.assertEqual(Match.objects.filter(profile=self.profile).count(), 3)
+        self.assertEqual(third.records_evaluated, 3)
+
+    def test_backfill_enforces_maximum_days(self):
+        with self.assertRaises(ValueError):
+            queue_profile_backfill(self.profile, days=91)
