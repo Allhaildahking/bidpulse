@@ -4,7 +4,7 @@ BidPulse monitors SAM.gov solicitation and presolicitation notices, matches them
 
 ## Current status
 
-The Django backend foundation, SAM.gov ingestion, matching engine, profile plan caps, and email alert pipeline are implemented on `feat/django-foundation`. This is **not production-ready**: the current URL configuration exposes Django Admin only; customer signup/dashboard/profile management, historical backfill, complete resumable polling, privacy controls, billing, and production deployment remain outstanding. See [the engineering audit](docs/ENGINEERING_AUDIT_2026-12-23.md).
+The Django backend, customer signup/login, workspace dashboard, client profiles, matching filters, account settings, password recovery, email verification/unsubscribe, SAM.gov ingestion, resumable 90-day history loading, and Resend alert pipeline are implemented on `feat/django-foundation`. This remains **pre-release**: CI must pass on the latest head; production infrastructure and secrets are not connected; billing, operational monitoring, and a full staging delivery/restore test remain outstanding. See [the engineering audit](docs/ENGINEERING_AUDIT_2026-12-23.md).
 
 ## Stack
 
@@ -28,7 +28,8 @@ The Django backend foundation, SAM.gov ingestion, matching engine, profile plan 
    - `DJANGO_SECRET_KEY`: required for any non-local deployment.
    - `DJANGO_DEBUG`: set to `true` only for local development.
    - `DJANGO_ALLOWED_HOSTS`: comma-separated hostnames.
-   - `DATABASE_URL`: PostgreSQL connection URL. If omitted, local SQLite is used.
+   - `DATABASE_URL`: PostgreSQL connection URL. If omitted, local SQLite is used only when `DJANGO_DEBUG=true`.
+   - `BIDPULSE_BASE_URL`: public HTTPS origin used for email verification and unsubscribe links.
    - `SAM_API_KEY`: server-side SAM.gov Opportunities Public API key; never expose it to browser code.
    - `RESEND_API_KEY`: Resend sending-only API key.
    - `RESEND_FROM_EMAIL`: verified sender, for example `BidPulse <alerts@your-domain.com>`.
@@ -56,9 +57,9 @@ Set `SAM_API_KEY` in the server environment, then run:
 python manage.py ingest_sam --posted-from 2026-12-01 --posted-to 2026-12-23 --limit 1000 --max-pages 2
 ```
 
-The command defaults to a one-day posted-date window and two pages to avoid exhausting low-quota keys. Use `--max-pages` deliberately for larger windows. Each request uses the official v2 endpoint, filters to solicitations and presolicitations, and records partial runs when the page cap is reached. CI mocks API responses; the separate live smoke workflow uses the GitHub `SAM_API_KEY` secret and fetches at most one record.
+The command defaults to a one-day posted-date window and two pages to avoid exhausting low-quota keys. The scheduled cycle first loads a 90-day window in resumable batches, performs a 90-day catch-up sweep, then switches to overlapping two-day polling. Partial windows retain their page offset. Each request uses the official v2 endpoint and filters to solicitations and presolicitations. CI mocks API responses; the separate live smoke workflow uses the GitHub `SAM_API_KEY` secret and fetches at most one record.
 
-Run the combined scheduler cycle with `python manage.py bidpulse_cycle`. It checks SAM.gov every 30 minutes, while the Render cron should invoke it every 15 minutes. Pro/Agency users receive one urgent email per new daily match; Starter users receive a daily digest after 08:00 in their profile timezone. Email delivery stays pending until `RESEND_API_KEY` and `RESEND_FROM_EMAIL` are configured. `python manage.py process_alerts` can run alert scheduling and delivery separately.
+Run the combined scheduler cycle with `python manage.py bidpulse_cycle`. It checks SAM.gov every 30 minutes, while a scheduler should invoke it every 15 minutes. The same cycle processes queued 90-day per-profile backfills in bounded batches (maximum 500 matches per profile). Pro/Agency users receive one urgent email per new daily match; Starter users receive a daily digest after 08:00 in their profile timezone. Email delivery stays pending until a sender domain is verified and `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and `BIDPULSE_BASE_URL` are configured. Customer email addresses must be verified before alerts are queued. Signed verification, password-reset, and one-click unsubscribe flows use Resend.
 
 ## Approved schema
 
