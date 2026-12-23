@@ -4,6 +4,7 @@ from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from core.alerts import process_alerts
+from core.backfill import process_pending_backfills
 from core.models import PollingState
 from core.sam_gov import FEED_KEY, SamGovError, ingest_opportunities
 
@@ -44,6 +45,12 @@ class Command(BaseCommand):
                 self.stderr.write(self.style.WARNING(f"SAM.gov poll failed: {exc}"))
         else:
             self.stdout.write("SAM.gov poll not due; next poll is scheduled.")
+
+        backfills = process_pending_backfills(limit=20)
+        self.stdout.write(
+            f"Backfills: processed={backfills['processed']}, partial={backfills['partial']}, "
+            f"succeeded={backfills['succeeded']}, failed={backfills['failed']}."
+        )
 
         alerts = process_alerts(limit=options["alert_limit"])
         self.stdout.write(
