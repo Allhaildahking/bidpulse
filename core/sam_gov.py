@@ -1,6 +1,7 @@
 """SAM.gov Opportunities Public API v2 ingestion."""
 import hashlib
 import json
+import logging
 import os
 import time
 from datetime import date, datetime, timedelta, timezone as dt_timezone
@@ -17,6 +18,8 @@ from core.models import IngestionRun, Notice, NoticeVersion, PollingState
 
 API_URL = "https://api.sam.gov/opportunities/v2/search"
 FEED_KEY = "sam_opportunities_p_o"
+logger = logging.getLogger(__name__)
+
 MATERIAL_FIELDS = ("solicitationNumber", "title", "fullParentPathName", "type", "baseType",
                    "postedDate", "responseDeadLine", "naicsCode", "active", "uiLink",
                    "description", "setAside", "setAsideCode")
@@ -146,45 +149,66 @@ def _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=urlopen):
         "limit": limit,
         "offset": offset,
     }
-    request = Request(f"{API_URL}?{urlencode(params)}", headers={"Accept": "application/json", "User-Agent": "BidPulse/0.1"})
-    for attempt in range(3):
+    request = Request(
+        f"{API_URL}?{urlencode(params)}",
+        headers={"Accept": "application/json", "User-Agent": "BidPulse/0.1"},
+    )
+    for attempt in range(2):
+        started = time.monotonic()
+        logger.info(
+            "sam_request_start offset=%s limit=%s attempt=%s window=%s..%s",
+            offset, limit, attempt + 1, posted_from, posted_to,
+        )
         try:
-            with opener(request, timeout=30) as response:
+            with opener(request, timeout=12) as response:
+                status = getattr(response, "status", None)
                 body = response.read()
+            logger.info(
+                "sam_request_complete offset=%s status=%s bytes=%s elapsed_ms=%s",
+                offset, status, len(body), int((time.monotonic() - started) * 1000),
+            )
             break
         except HTTPError as exc:
+            elapsed = int((time.monotonic() - started) * 1000)
+            logger.warning(
+                "sam_request_http_error offset=%s status=%s attempt=%s elapsed_ms=%s",
+                offset, exc.code, attempt + 1, elapsed,
+            )
             if exc.code == 429:
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
                 suffix = f" Retry-After: {retry_after}." if retry_after else ""
                 raise SamGovError(f"SAM.gov rate limit reached.{suffix}") from exc
-            if exc.code in {500, 502, 503, 504} and attempt < 2:
-                retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                try:
-                    delay = min(max(int(retry_after), 1), 30) if retry_after else 2 ** attempt
-                except ValueError:
-                    delay = 2 ** attempt
-                time.sleep(delay)
+            if exc.code in {500, 502, 503, 504} and attempt == 0:
+                time.sleep(1)
                 continue
-            # Do not persist upstream response bodies: they are untrusted and may echo request data.
             raise SamGovError(f"SAM.gov returned HTTP {exc.code}.") from exc
-        except (URLError, TimeoutError) as exc:
-            if attempt < 2:
-                time.sleep(2 ** attempt)
+        except (URLError, TimeoutError, OSError) as exc:
+            elapsed = int((time.monotonic() - started) * 1000)
+            logger.warning(
+                "sam_request_network_error offset=%s error_type=%s attempt=%s elapsed_ms=%s",
+                offset, type(exc).__name__, attempt + 1, elapsed,
+            )
+            if attempt == 0:
+                time.sleep(1)
                 continue
-            # URLError text can contain the full request URL, including the SAM API key.
             raise SamGovError(f"SAM.gov request failed ({type(exc).__name__}).") from exc
     try:
         data = json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        logger.warning("sam_response_invalid_json offset=%s bytes=%s", offset, len(body))
         raise SamGovError("SAM.gov returned invalid JSON.") from exc
     if not isinstance(data, dict) or not isinstance(data.get("opportunitiesData", []), list):
         raise SamGovError("SAM.gov response has an unexpected structure.")
     if "totalRecords" not in data:
         raise SamGovError("SAM.gov response is missing totalRecords.")
+    logger.info(
+        "sam_response_parsed offset=%s records=%s total_records=%s",
+        offset, len(data.get("opportunitiesData") or []), data.get("totalRecords"),
+    )
     return data
 
 
-def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, limit=1000, max_pages=2, opener=urlopen, sleep=time.sleep, resume=True):
+def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, limit=250, max_pages=1, max_seconds=240, opener=urlopen, sleep=time.sleep, resume=True):
     """Fetch a bounded window; max_pages is deliberate protection for limited daily API quotas."""
     api_key = api_key or os.environ.get("SAM_API_KEY")
     if not api_key:
@@ -193,8 +217,10 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         raise ValueError("posted_from must be on or before posted_to.")
     if (posted_to - posted_from).days > 365:
         raise ValueError("SAM.gov posted date windows cannot exceed one year.")
-    if not 1 <= limit <= 1000 or max_pages < 1:
-        raise ValueError("limit must be 1-1000 and max_pages must be positive.")
+    if not 1 <= limit <= 250 or max_pages < 1:
+        raise ValueError("limit must be 1-250 and max_pages must be positive.")
+    if not 30 <= max_seconds <= 300:
+        raise ValueError("max_seconds must be between 30 and 300.")
 
     state, _ = PollingState.objects.get_or_create(feed_key=FEED_KEY)
     with transaction.atomic():
@@ -219,8 +245,12 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
 
     seen_ids = set()
     total = 0
+    deadline = time.monotonic() + max_seconds
     try:
         for page_index in range(max_pages):
+            if time.monotonic() >= deadline:
+                raise SamGovError("Ingestion execution budget exhausted before the next page; checkpoint retained.")
+            logger.info("sam_page_start page=%s offset=%s", page_index + 1, offset)
             data = _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=opener)
             run.pages_fetched += 1
             total = int(data.get("totalRecords") or 0)
@@ -229,7 +259,9 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             if not records:
                 break
             run.records_seen += len(records)
-            for payload in records:
+            for record_index, payload in enumerate(records, start=1):
+                if time.monotonic() >= deadline:
+                    raise SamGovError("Ingestion execution budget exhausted while processing a page; safe to resume from the last committed page.")
                 notice_id = str(payload.get("noticeId") or "")
                 if not notice_id:
                     raise SamGovError("A returned record did not include noticeId; refusing to silently skip it.")
@@ -241,6 +273,8 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
                     run.notices_created += 1
                 else:
                     run.notices_updated += 1
+                if record_index % 25 == 0:
+                    logger.info("sam_page_progress offset=%s processed=%s page_records=%s", offset, record_index, len(records))
             offset += len(records)
             state.next_offset = offset
             state.save(update_fields=["next_offset", "updated_at"])
@@ -253,6 +287,7 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         run.status = IngestionRun.Status.SUCCEEDED if completed else IngestionRun.Status.PARTIAL
         run.completed_at = timezone.now()
         run.save()
+        logger.info("sam_ingestion_result status=%s pages=%s records=%s next_offset=%s total=%s", run.status, run.pages_fetched, run.records_seen, offset, total)
         if completed:
             window_days = (posted_to - posted_from).days
             if window_days >= 89 and not state.initial_backfill_complete:
