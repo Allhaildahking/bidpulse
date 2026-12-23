@@ -15,6 +15,7 @@ urlpatterns = [
     path("profiles/<int:profile_id>/edit/", views.profile_edit, name="profile_edit"),
     path("profiles/<int:profile_id>/archive/", views.profile_archive, name="profile_archive"),
     path("profiles/<int:profile_id>/filters/<int:filter_id>/delete/", views.filter_delete, name="filter_delete"),
+    path("unsubscribe/<str:token>/", views.unsubscribe, name="unsubscribe"),
     path("settings/", views.account_settings, name="account_settings"),
     path("settings/delete-account/", views.account_delete, name="account_delete"),
 ]
