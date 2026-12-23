@@ -7,8 +7,11 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
+from django.core import signing
 from django.db import transaction
 from django.db.models import Q
+from django.urls import reverse
 from django.utils import timezone
 
 from core.models import Alert, AlertItem, ClientProfile, Match, Subscription
@@ -98,6 +101,14 @@ def queue_profile_alerts(now=None):
     return counts
 
 
+def _unsubscribe_url(user):
+    base_url = os.environ.get("BIDPULSE_BASE_URL", "").rstrip("/")
+    if not base_url:
+        return ""
+    token = signing.dumps({"uid": user.pk}, salt="bidpulse.email.unsubscribe")
+    return base_url + reverse("unsubscribe", kwargs={"token": token})
+
+
 def _email_content(alert):
     items = list(alert.items.select_related("match__notice").order_by("match__matched_at"))
     if not items:
@@ -125,13 +136,22 @@ def _email_content(alert):
         )
         text_rows.append(f"- {title}\n  {agency} | {notice.solicitation_number or 'No solicitation number'}\n  Deadline: {deadline}\n  {link}")
     heading = "A new opportunity matched your profile." if urgent else "Here are today's matched opportunities."
+    unsubscribe_url = _unsubscribe_url(alert.profile.user)
+    unsubscribe_html = (
+        '<p style="color:#667085;font-size:12px"><a href="' +
+        html.escape(unsubscribe_url, quote=True) + '">Unsubscribe from BidPulse alerts</a></p>'
+        if unsubscribe_url else ""
+    )
     html_body = (
         "<div style=\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">"
         "<h2>BidPulse</h2><p>" + html.escape(heading) + "</p><h3>" +
         html.escape(alert.profile.name) + "</h3><ul>" + "".join(rows) +
-        "</ul><p>Review opportunities and deadlines on SAM.gov before submitting.</p></div>"
+        "</ul><p>Review opportunities and deadlines on SAM.gov before submitting.</p>" +
+        unsubscribe_html + "</div>"
     )
     text_body = f"BidPulse\n{heading}\nProfile: {alert.profile.name}\n\n" + "\n\n".join(text_rows)
+    if unsubscribe_url:
+        text_body += f"\n\nUnsubscribe: {unsubscribe_url}"
     return subject, html_body, text_body
 
 
@@ -148,6 +168,12 @@ def send_resend_email(alert, *, api_key=None, from_email=None, opener=urlopen):
         "html": html_body,
         "text": text_body,
     }
+    unsubscribe_url = _unsubscribe_url(alert.profile.user)
+    if unsubscribe_url:
+        payload["headers"] = {
+            "List-Unsubscribe": f"<{unsubscribe_url}>",
+            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        }
     request = Request(
         RESEND_URL,
         data=json.dumps(payload).encode("utf-8"),
