@@ -9,6 +9,12 @@ class SignUpForm(UserCreationForm):
     email = forms.EmailField()
     timezone = forms.CharField(initial="America/New_York", help_text="IANA timezone, e.g. America/New_York.")
 
+    def clean_email(self):
+        email = self.cleaned_data["email"].strip()
+        if User.objects.filter(email__iexact=email).exists():
+            raise ValidationError("An account with this email address already exists.")
+        return email
+
     class Meta:
         model = User
         fields = ("username", "email", "timezone")
