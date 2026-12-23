@@ -86,9 +86,9 @@ Release status: **blocked pending secrets, CI, and staging verification**
 
 ## Validation status
 
-- Previous baseline: 51 tests passed before the customer application and subsequent migrations were added.
-- A later CI run caught migration drift caused by the custom User Meta options. The metadata was corrected.
-- The latest CI run is queued/in progress; it must complete successfully before this branch can be treated as validated.
+- GitHub Actions run #209 passed on commit `8b2bd66`: Python compile, Django system checks, migration drift check, migrations, and **61 tests**.
+- Earlier CI caught migration drift caused by custom User Meta options. The metadata was corrected and the later run passed.
+- A documentation-only follow-up commit is awaiting its own CI run; no application-code changes were made after the successful #209 run.
 - Live SAM.gov smoke test passed earlier (HTTP 200, one record fetched, valid noticeId). It proves API connectivity and response shape, not production database ingestion.
 - Resend tests are mocked; no external email was sent.
 - No real end-to-end test has run against the new Neon database.
