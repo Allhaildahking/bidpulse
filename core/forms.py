@@ -44,6 +44,15 @@ class ProfileFilterForm(forms.ModelForm):
 
 
 class AccountSettingsForm(forms.ModelForm):
+    def clean_notification_email(self):
+        address = (self.cleaned_data.get("notification_email") or "").strip()
+        account_email = (self.cleaned_data.get("email") or "").strip()
+        if address and address.casefold() != account_email.casefold():
+            raise ValidationError(
+                "Use your verified account email for alerts. Secondary address verification is not available yet."
+            )
+        return address
+
     class Meta:
         model = User
         fields = ("email", "notification_email", "email_notifications_enabled", "timezone")
