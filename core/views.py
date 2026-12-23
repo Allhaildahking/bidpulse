@@ -1,0 +1,159 @@
+from datetime import timedelta
+
+from django.contrib import messages
+from django.contrib.auth import login
+from django.contrib.auth.decorators import login_required
+from django.db import transaction
+from django.http import HttpResponseForbidden
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.views.decorators.http import require_POST
+
+from core.backfill import queue_profile_backfill
+from core.forms import AccountSettingsForm, ClientProfileForm, ProfileFilterForm, SignUpForm
+from core.models import Alert, ClientProfile, Match, Notice, ProfileBackfillRun, Subscription
+
+
+def signup(request):
+    if request.user.is_authenticated:
+        return redirect("dashboard")
+    form = SignUpForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        with transaction.atomic():
+            user = form.save()
+            Subscription.objects.create(user=user, plan=Subscription.Plan.STARTER)
+            profile = ClientProfile.objects.create(user=user, name="My first profile")
+            queue_profile_backfill(profile, days=90)
+        login(request, user)
+        messages.success(request, "Your BidPulse account is ready. Your first profile is being matched against recent notices.")
+        return redirect("profile_detail", profile_id=profile.pk)
+    return render(request, "core/signup.html", {"form": form})
+
+
+@login_required
+def dashboard(request):
+    profiles = ClientProfile.objects.filter(user=request.user, archived_at__isnull=True)
+    active_matches = Match.objects.filter(
+        profile__user=request.user, status=Match.Status.ACTIVE
+    ).select_related("profile", "notice").order_by("-matched_at")[:25]
+    subscription = request.user.subscriptions.filter(
+        status__in=[Subscription.Status.TRIALING, Subscription.Status.ACTIVE]
+    ).order_by("-created_at").first()
+    plan = subscription or Subscription(user=request.user, plan=Subscription.Plan.STARTER)
+    context = {
+        "profiles": profiles,
+        "active_matches": active_matches,
+        "profile_count": profiles.count(),
+        "profile_limit": plan.profile_limit,
+        "plan": plan,
+        "pending_alerts": Alert.objects.filter(
+            profile__user=request.user, status=Alert.Status.PENDING
+        ).count(),
+        "backfills": ProfileBackfillRun.objects.filter(
+            profile__user=request.user
+        ).order_by("-created_at")[:5],
+    }
+    return render(request, "core/dashboard.html", context)
+
+
+@login_required
+def profile_create(request):
+    form = ClientProfileForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        profile = form.save(commit=False)
+        profile.user = request.user
+        try:
+            with transaction.atomic():
+                profile.save()
+                queue_profile_backfill(profile, days=90)
+        except Exception as exc:
+            form.add_error(None, str(exc))
+        else:
+            messages.success(request, "Profile created. Recent notices are being checked.")
+            return redirect("profile_detail", profile_id=profile.pk)
+    return render(request, "core/profile_form.html", {"form": form, "heading": "Create a profile"})
+
+
+@login_required
+def profile_detail(request, profile_id):
+    profile = get_object_or_404(
+        ClientProfile, pk=profile_id, user=request.user, archived_at__isnull=True
+    )
+    filter_form = ProfileFilterForm()
+    if request.method == "POST" and request.POST.get("action") == "add_filter":
+        filter_form = ProfileFilterForm(request.POST)
+        if filter_form.is_valid():
+            item = filter_form.save(commit=False)
+            item.profile = profile
+            try:
+                item.save()
+                queue_profile_backfill(profile, days=90)
+            except Exception as exc:
+                filter_form.add_error(None, str(exc))
+            else:
+                messages.success(request, "Filter saved. Recent notices are being rechecked.")
+                return redirect("profile_detail", profile_id=profile.pk)
+    matches = Match.objects.filter(
+        profile=profile, status=Match.Status.ACTIVE
+    ).select_related("notice").order_by("-matched_at")[:100]
+    backfill = profile.backfill_runs.first()
+    return render(request, "core/profile_detail.html", {
+        "profile": profile, "filter_form": filter_form, "matches": matches, "backfill": backfill,
+    })
+
+
+@login_required
+def profile_edit(request, profile_id):
+    profile = get_object_or_404(ClientProfile, pk=profile_id, user=request.user, archived_at__isnull=True)
+    form = ClientProfileForm(request.POST or None, instance=profile)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Profile updated.")
+        return redirect("profile_detail", profile_id=profile.pk)
+    return render(request, "core/profile_form.html", {"form": form, "heading": "Edit profile"})
+
+
+@login_required
+@require_POST
+def profile_archive(request, profile_id):
+    profile = get_object_or_404(ClientProfile, pk=profile_id, user=request.user, archived_at__isnull=True)
+    profile.archived_at = timezone.now()
+    profile.is_active = False
+    profile.save(update_fields=["archived_at", "is_active", "updated_at"])
+    messages.success(request, "Profile archived. Its history has been retained.")
+    return redirect("dashboard")
+
+
+@login_required
+@require_POST
+def filter_delete(request, profile_id, filter_id):
+    profile = get_object_or_404(ClientProfile, pk=profile_id, user=request.user)
+    get_object_or_404(profile.filters, pk=filter_id).delete()
+    queue_profile_backfill(profile, days=90)
+    messages.success(request, "Filter removed. Recent notices are being rechecked.")
+    return redirect("profile_detail", profile_id=profile.pk)
+
+
+@login_required
+def account_settings(request):
+    form = AccountSettingsForm(request.POST or None, instance=request.user)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Account settings updated.")
+        return redirect("account_settings")
+    return render(request, "core/account_settings.html", {"form": form})
+
+
+@login_required
+@require_POST
+def account_delete(request):
+    # Keep deletion explicit and require the user to re-enter their password.
+    password = request.POST.get("password", "")
+    if not request.user.check_password(password):
+        messages.error(request, "Password did not match. Account was not deleted.")
+        return redirect("account_settings")
+    user = request.user
+    from django.contrib.auth import logout
+    logout(request)
+    user.delete()
+    return redirect("signup")
