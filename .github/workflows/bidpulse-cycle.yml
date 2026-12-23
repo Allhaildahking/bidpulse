@@ -26,7 +26,7 @@ jobs:
     env:
       DJANGO_DEBUG: "false"
       DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
-      DATABASE_URL: ${{ secrets.BIDPULSE_DATABASE_URL }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
       DATABASE_SSL_REQUIRE: "true"
       SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
