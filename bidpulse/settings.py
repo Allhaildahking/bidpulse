@@ -103,3 +103,6 @@ SECURE_HSTS_SECONDS = 31536000 if not DEBUG else 0
 SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
 SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 X_FRAME_OPTIONS = "DENY"
+
+EMAIL_BACKEND = "core.email_backend.ResendEmailBackend"
+DEFAULT_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "")
