@@ -66,7 +66,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "push" || "$DIAGNOSTIC_RUN" == "true" ]]; then
-            echo "Controlled ingestion diagnostic: one 100-record page; backfills and email delivery disabled."
+            echo "Controlled ingestion diagnostic: one 10-record page; backfills and email delivery disabled."
             python manage.py bidpulse_cycle --force-poll --page-size 10 --max-pages 1 --max-seconds 180 --skip-backfills --skip-alerts
           else
             python manage.py bidpulse_cycle --max-pages 1 --page-size 25 --max-seconds 240
