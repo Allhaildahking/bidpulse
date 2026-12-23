@@ -1,13 +1,13 @@
 import json
 from datetime import date
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
 from django.test import TestCase
 
 from core.models import IngestionRun, Notice, NoticeVersion
-from core.sam_gov import SamGovError, _fetch_page, ingest_opportunities, normalize_sam_notice, upsert_sam_notice
+from core.sam_gov import SamGovError, _fetch_page, _safe_sam_url, ingest_opportunities, normalize_sam_notice, upsert_sam_notice
 
 
 def sample_payload(notice_id="SAM-1", **overrides):
@@ -99,3 +99,25 @@ class SamGovIngestionTests(TestCase):
             with self.assertRaisesRegex(SamGovError, "rate limit"):
                 _fetch_page("test-key", date(2026, 12, 20), date(2026, 12, 21), 0, 100, opener=rate_limited)
         sleeper.assert_not_called()
+
+
+
+class SamGovSecurityTests(TestCase):
+    def test_only_https_sam_gov_links_are_accepted(self):
+        self.assertEqual(_safe_sam_url("https://sam.gov/opp/123/view"), "https://sam.gov/opp/123/view")
+        self.assertEqual(_safe_sam_url("https://api.sam.gov/noticedesc"), "https://api.sam.gov/noticedesc")
+        self.assertEqual(_safe_sam_url("http://sam.gov/opp/123"), "")
+        self.assertEqual(_safe_sam_url("https://attacker.example/redirect"), "")
+        self.assertEqual(_safe_sam_url("javascript:alert(1)"), "")
+
+    def test_transport_errors_do_not_echo_api_key(self):
+        def failing_open(request, timeout):
+            raise URLError("https://api.sam.gov/?api_key=super-secret")
+
+        with patch("core.sam_gov.time.sleep"):
+            with self.assertRaises(SamGovError) as caught:
+                _fetch_page(
+                    "super-secret", date(2026, 12, 20), date(2026, 12, 21),
+                    0, 100, opener=failing_open,
+                )
+        self.assertNotIn("super-secret", str(caught.exception))
