@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from core.models import Alert, AlertItem, ClientProfile, Match, Subscription
@@ -109,6 +110,12 @@ def _email_content(alert):
         notice = item.match.notice
         title = notice.title or "Untitled opportunity"
         link = notice.ui_link or "https://sam.gov/search/"
+        # Treat source URLs as untrusted even though ingestion also validates them.
+        if not link.startswith("https://") or not (
+            link.split("/", 3)[2].lower() == "sam.gov"
+            or link.split("/", 3)[2].lower().endswith(".sam.gov")
+        ):
+            link = "https://sam.gov/search/"
         deadline = timezone.localtime(notice.response_deadline, ZoneInfo(alert.profile.user.timezone or "America/New_York")).strftime("%Y-%m-%d %H:%M %Z") if notice.response_deadline else "Not provided"
         agency = notice.agency_name or "Agency not listed"
         rows.append(
@@ -167,6 +174,8 @@ def send_resend_email(alert, *, api_key=None, from_email=None, opener=urlopen):
 def deliver_pending_alerts(*, limit=50, sender=send_resend_email, now=None):
     """Claim alerts transactionally, send outside the lock, and persist outcomes."""
     now = now or timezone.now()
+    if limit < 1:
+        raise ValueError("limit must be at least 1.")
     counts = {"sent": 0, "failed": 0, "skipped": 0}
     if sender is send_resend_email and (not os.environ.get("RESEND_API_KEY") or not os.environ.get("RESEND_FROM_EMAIL")):
         counts["skipped"] = Alert.objects.filter(
@@ -180,6 +189,8 @@ def deliver_pending_alerts(*, limit=50, sender=send_resend_email, now=None):
         Alert.objects.filter(
             status__in=[Alert.Status.PENDING, Alert.Status.FAILED],
             attempt_count__lt=MAX_ATTEMPTS,
+        ).filter(
+            Q(scheduled_for__isnull=True) | Q(scheduled_for__lte=now)
         ).order_by("scheduled_for", "created_at").values_list("id", flat=True)[:limit]
     )
     for alert_id in alert_ids:
@@ -196,7 +207,11 @@ def deliver_pending_alerts(*, limit=50, sender=send_resend_email, now=None):
             sender(alert)
         except Exception as exc:
             alert.status = Alert.Status.FAILED
-            alert.last_error = str(exc)[:1000]
+            # Never persist arbitrary transport/client exception text; it can contain secrets.
+            alert.last_error = (
+                str(exc)[:1000] if isinstance(exc, AlertDeliveryError)
+                else f"Delivery failed ({type(exc).__name__})."
+            )
             alert.save(update_fields=["status", "last_error", "updated_at"])
             counts["failed"] += 1
         else:
