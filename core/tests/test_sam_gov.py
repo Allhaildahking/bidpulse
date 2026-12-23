@@ -83,6 +83,26 @@ class SamGovIngestionTests(TestCase):
         self.assertEqual(run.notices_created, 2)
         self.assertEqual(Notice.objects.count(), 2)
 
+    def test_budget_exhaustion_checkpoints_after_last_processed_record(self):
+        page = {
+            "totalRecords": 2,
+            "opportunitiesData": [sample_payload("SAM-1"), sample_payload("SAM-2")],
+        }
+        with patch("core.sam_gov._fetch_page", return_value=page), patch(
+            "core.sam_gov.time.monotonic", side_effect=[0, 1, 2, 31]
+        ):
+            with self.assertRaisesRegex(SamGovError, "checkpoint advanced to offset 1"):
+                ingest_opportunities(
+                    date(2026, 12, 20), date(2026, 12, 21),
+                    api_key="test-key", limit=2, max_pages=1, max_seconds=30,
+                )
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        self.assertEqual(state.next_offset, 1)
+        self.assertEqual(Notice.objects.count(), 1)
+        run = IngestionRun.objects.latest("started_at")
+        self.assertEqual(run.records_seen, 1)
+        self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
+
     def test_missing_api_key_fails_without_creating_run(self):
         with patch.dict("os.environ", {}, clear=True):
             with self.assertRaises(SamGovError):
