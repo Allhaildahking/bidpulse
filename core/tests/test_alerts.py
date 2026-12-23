@@ -13,7 +13,7 @@ class AlertPipelineTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(
             username="alerts-user", email="owner@example.com", password="test-pass-123",
-            timezone="America/New_York",
+            timezone="America/New_York", email_verified_at=timezone.now(),
         )
         self.profile = ClientProfile.objects.create(user=self.user, name="Federal IT")
         self.notice = Notice.objects.create(
