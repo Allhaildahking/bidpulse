@@ -22,6 +22,8 @@ jobs:
       DATABASE_URL: ${{ secrets.BIDPULSE_DATABASE_URL }}
       DATABASE_SSL_REQUIRE: "true"
       SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
       BIDPULSE_BASE_URL: "https://bidpulse-web.onrender.com"
     steps:
       - name: Check out repository
