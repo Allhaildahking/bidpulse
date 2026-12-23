@@ -55,6 +55,9 @@ def dashboard(request):
     context = {
         "profiles": profiles,
         "active_matches": active_matches,
+        "active_match_count": Match.objects.filter(
+            profile__user=request.user, status=Match.Status.ACTIVE
+        ).count(),
         "profile_count": profiles.count(),
         "profile_limit": plan.profile_limit,
         "plan": plan,
