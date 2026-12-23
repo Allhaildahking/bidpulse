@@ -35,7 +35,11 @@ def _active_plan(user):
 
 def _recipient(profile):
     user = profile.user
-    return (user.notification_email or user.email or "").strip()
+    destination = (user.notification_email or user.email or "").strip()
+    # The account email is the only verified destination until secondary-address verification exists.
+    if destination.casefold() != (user.email or "").strip().casefold():
+        return ""
+    return destination
 
 
 def _local_day_start(now, tz):
