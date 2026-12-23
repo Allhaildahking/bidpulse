@@ -1,0 +1,49 @@
+name: BidPulse scheduled ingestion and alerts
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bidpulse-cycle
+  cancel-in-progress: false
+
+jobs:
+  cycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+      DATABASE_URL: ${{ secrets.BIDPULSE_DATABASE_URL }}
+      DATABASE_SSL_REQUIRE: "true"
+      SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
+      BIDPULSE_BASE_URL: "https://bidpulse-web.onrender.com"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check required runtime secrets
+        run: |
+          test -n "$DJANGO_SECRET_KEY"
+          test -n "$DATABASE_URL"
+          test -n "$SAM_API_KEY"
+
+      - name: Apply database migrations
+        run: python manage.py migrate --noinput
+
+      - name: Run scheduled BidPulse cycle
+        run: python manage.py bidpulse_cycle
