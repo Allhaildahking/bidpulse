@@ -7,7 +7,9 @@ from django.core.signing import BadSignature, SignatureExpired
 from django.http import HttpResponseBadRequest
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
-from django.http import HttpResponseForbidden
+from django.http import HttpResponseForbidden, JsonResponse
+from django.db import connection
+from django.core.exceptions import ValidationError
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
@@ -76,8 +78,8 @@ def profile_create(request):
             with transaction.atomic():
                 profile.save()
                 queue_profile_backfill(profile, days=90)
-        except Exception as exc:
-            form.add_error(None, str(exc))
+        except ValidationError as exc:
+            form.add_error(None, exc)
         else:
             messages.success(request, "Profile created. Recent notices are being checked.")
             return redirect("profile_detail", profile_id=profile.pk)
@@ -98,8 +100,8 @@ def profile_detail(request, profile_id):
             try:
                 item.save()
                 queue_profile_backfill(profile, days=90)
-            except Exception as exc:
-                filter_form.add_error(None, str(exc))
+            except ValidationError as exc:
+                filter_form.add_error(None, exc)
             else:
                 messages.success(request, "Filter saved. Recent notices are being rechecked.")
                 return redirect("profile_detail", profile_id=profile.pk)
@@ -236,3 +238,12 @@ def verify_email(request, token):
         user.email_verified_at = timezone.now()
         user.save(update_fields=["email_verified_at"])
     return render(request, "core/verify_email.html", {"valid": True})
+
+
+
+def healthz(request):
+    try:
+        connection.ensure_connection()
+    except Exception:
+        return JsonResponse({"status": "unhealthy"}, status=503)
+    return JsonResponse({"status": "ok"})
