@@ -10,6 +10,22 @@ urlpatterns = [
     path("accounts/signup/", views.signup, name="signup"),
     path("accounts/login/", auth_views.LoginView.as_view(template_name="core/login.html"), name="login"),
     path("accounts/logout/", auth_views.LogoutView.as_view(), name="logout"),
+    path("accounts/password-reset/", auth_views.PasswordResetView.as_view(
+        template_name="core/password_reset.html",
+        email_template_name="core/password_reset_email.txt",
+        subject_template_name="core/password_reset_subject.txt",
+        success_url="/accounts/password-reset/done/",
+    ), name="password_reset"),
+    path("accounts/password-reset/done/", auth_views.PasswordResetDoneView.as_view(
+        template_name="core/password_reset_done.html"
+    ), name="password_reset_done"),
+    path("accounts/reset/<uidb64>/<token>/", auth_views.PasswordResetConfirmView.as_view(
+        template_name="core/password_reset_confirm.html",
+        success_url="/accounts/reset/complete/",
+    ), name="password_reset_confirm"),
+    path("accounts/reset/complete/", auth_views.PasswordResetCompleteView.as_view(
+        template_name="core/password_reset_complete.html"
+    ), name="password_reset_complete"),
     path("", views.dashboard, name="dashboard"),
     path("profiles/new/", views.profile_create, name="profile_create"),
     path("profiles/<int:profile_id>/", views.profile_detail, name="profile_detail"),
