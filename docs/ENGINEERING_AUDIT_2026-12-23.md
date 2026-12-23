@@ -3,79 +3,108 @@
 Audit date: 2026-12-23  
 Audited branch: `feat/django-foundation`  
 Pull request: [#1](https://github.com/Allhaildahking/bidpulse/pull/1)  
-Status: **not production-ready**
+Release status: **blocked pending secrets, CI, and staging verification**
 
-This audit covers the repository implementation and the connected Neon project state. It does not claim a live application deployment, real customer email delivery, or a production database migration.
+## What is now implemented
 
-## Verified infrastructure state
+### Customer application
+- Signup and login using Django authentication.
+- Starter subscription and first profile creation on signup.
+- Customer workspace dashboard with profile and match summaries.
+- Client profile create, edit, archive, and ownership checks.
+- Profile filter create/delete with model validation and matching re-evaluation.
+- Account settings for account email, notification preference, and timezone.
+- Account deletion removes the user's private profile/match/alert/subscription records while preserving shared SAM.gov notices.
+- Password reset flow using Django's auth views and a Resend-backed email backend.
+- Signed 24-hour email verification links. Alerts are not queued until the account email is verified.
+- Signed unsubscribe links and one-click `List-Unsubscribe` headers.
+- Secondary notification addresses are not accepted for delivery until a separate verification flow exists.
 
-- A dedicated Neon project named `BidPulse` exists in AWS `eu-central-1`, PostgreSQL 17.
-- The project has a `main` branch and a `bidpulse` database.
-- The database is currently empty: no application tables or migrations have been applied.
-- The Neon organization is on its free plan. The project reports a 1 GiB branch logical-size limit and six-hour point-in-time history retention. Usage was zero immediately after creation; this is not a promise of unlimited free usage.
-- No BidPulse Render service/cron job is provisioned.
-- The connected Resend account has no verified sending domain or sending API key.
-- The existing GitHub SAM.gov smoke test succeeded previously, but it verifies API access and response shape only, not a full production ingestion run.
+### Matching and historical processing
+- Exact six-digit NAICS.
+- Exact normalized agency matching.
+- Case-insensitive phrase matching with word boundaries.
+- Include-any and exclude-wins behavior.
+- Inclusive deadline filters in the profile's timezone.
+- Reject inactive, unsupported, invalid-deadline, and expired notices.
+- Preserve Match history and re-evaluate stored matches after filter changes.
+- Bounded per-profile historical backfill over 90 days, resumable by posted-date/primary-key cursor, with a maximum of 500 matches per profile.
+- SAM.gov initial 90-day ingestion in bounded pages, a follow-up 90-day catch-up sweep, then overlapping two-day polling.
+- SAM.gov page offset and date window are persisted between partial runs.
+- Database lease prevents overlapping ingestion workers.
 
-## Changes made during this audit
+### Ingestion and email safety
+- Official SAM.gov Opportunities Public API v2, solicitations and presolicitations.
+- Idempotent notice upserts and material-change versions.
+- API-key-safe upstream error handling.
+- HTTPS SAM.gov-only links in alert emails.
+- Resend idempotency, bounded retries, stale-send recovery, scheduled delivery checks, and redacted error logging.
+- Starter daily digest after 08:00 local time; Pro/Agency urgent alerts.
+- Verified-email requirement before queueing alerts.
 
-1. **Production database fail-fast:** non-debug settings now require `DATABASE_URL`. Production no longer silently falls back to SQLite, which is unsafe on an ephemeral application filesystem.
-2. **Database TLS default:** SSL is required by default outside local development; an explicit `DATABASE_SSL_REQUIRE` override remains available.
-3. **HTTPS hardening:** production redirects to HTTPS and enables HSTS, with secure cookies and the existing proxy SSL handling.
-4. **Plan limits:** profile creation now checks the user's current Starter/Pro/Agency entitlement while locking the user row, preventing concurrent ordinary saves from exceeding 3/15/50 unarchived profiles. Archiving frees a slot.
-5. **Model validation:** user timezone values and saved profile filters are validated on save. Previously Django's `save()` did not automatically call `clean()`.
-6. **SAM.gov key hygiene:** network error messages no longer persist request URL text that could contain the API key; upstream error response bodies are not copied into logs.
-7. **Outbound-link validation:** notice links are accepted for email only when they use HTTPS on a SAM.gov domain; unsafe or malformed links are discarded/fallback to SAM.gov search.
-8. **Alert delivery safeguards:** future-scheduled alerts are not delivered early, invalid batch limits are rejected, and arbitrary exception text is not written into alert records.
-9. Added regression tests for these cases and for overlapping ingestion leases.
+### Security and operations
+- Production requires PostgreSQL via `DATABASE_URL`; no production SQLite fallback.
+- TLS required for database connections by default.
+- HTTPS redirect, HSTS, secure cookies, and frame/content-type protections.
+- Case-insensitive unique account email constraint.
+- WhiteNoise static asset serving.
+- Database-aware `/healthz/` endpoint.
+- CI compiles Python, runs Django checks, verifies migration state, applies migrations, and runs tests.
 
-## Findings still blocking production
+## Connected infrastructure
 
-### P1 — Customer-facing application is not built
+### Neon
+- Dedicated project: `BidPulse`
+- Project ID: `holy-rain-70674033`
+- Region: AWS Frankfurt (`eu-central-1`)
+- PostgreSQL 17, database `bidpulse`
+- Dedicated `bidpulse_app` role created with read/write access; CREATE on the public schema granted so Django can apply migrations.
+- Project is on the Neon free plan; observed branch logical-size limit is 1 GiB. Usage-based limits and plan rules still apply.
+- Database is still empty. No application migrations have been applied.
 
-The URL configuration exposes only Django Admin. There is no customer signup/login flow, consultant dashboard, client-profile CRUD, search/results UI, account preferences page, or customer-facing authentication/API layer. The current repository is a backend foundation, not a usable SaaS product.
+### Render
+- Free web service created: [bidpulse-web dashboard](https://dashboard.render.com/web/srv-dcljkgrtqb8s73dq8nt0)
+- URL: https://bidpulse-web.onrender.com
+- Region: Frankfurt
+- Branch: `feat/django-foundation`
+- Auto-deploy disabled.
+- Initial deployment attempt failed because required secret values were not configured. No running production application is available.
+- Public configuration keys are set; the service still needs `DJANGO_SECRET_KEY` and `DATABASE_URL`. It also needs `SAM_API_KEY` for ingestion and Resend credentials for email.
+- No paid Render cron job was created.
 
-### P1 — Historical backfill is not implemented
+### Scheduled worker
+- `.github/workflows/bidpulse-cycle.yml` is configured for a 15-minute schedule and manual dispatch.
+- Scheduled workflows run from the repository's default branch; this workflow will not become recurring until the feature branch is merged to the default branch.
+- Required GitHub Actions secrets: `DJANGO_SECRET_KEY`, `BIDPULSE_DATABASE_URL`, and `SAM_API_KEY`. The existing SAM.gov secret is already used by the live smoke workflow; the two BidPulse-specific secrets still need to be added.
+- The worker applies migrations and runs `bidpulse_cycle`.
 
-A `ProfileBackfillRun` model exists, but there is no backfill command/service. New profiles and newly added filters do not discover already-ingested notices: filter signals only re-evaluate existing `Match` rows. A real backfill must scan stored notices and create missing matches, with progress, retries, and the approved 90-day/500-match limits.
+### Resend
+- No verified sender domain exists in the connected Resend account.
+- No Resend API key exists.
+- No real customer email has been sent.
+- A domain controlled by the owner must be verified before verification emails, password resets, or opportunity alerts can be tested.
 
-### P1 — Polling can leave older notices undiscovered
+## Validation status
 
-The scheduled cycle polls a rolling two-day window with a default cap of two pages (up to 2,000 records per cycle). It does not persist a resumable page cursor for a partial result. If more records exist in that window, later cycles start again from the same beginning and can repeatedly see the same first pages. The system therefore cannot claim complete coverage under high-volume windows. The new lease prevents overlapping cycles, but does not solve incomplete pagination.
+- Previous baseline: 51 tests passed before the customer application and subsequent migrations were added.
+- A later CI run caught migration drift caused by the custom User Meta options. The metadata was corrected.
+- The latest CI run is queued/in progress; it must complete successfully before this branch can be treated as validated.
+- Live SAM.gov smoke test passed earlier (HTTP 200, one record fetched, valid noticeId). It proves API connectivity and response shape, not production database ingestion.
+- Resend tests are mocked; no external email was sent.
+- No real end-to-end test has run against the new Neon database.
 
-### P1 — Production database is not connected
+## Remaining release blockers
 
-The Neon database exists but is empty. The application has no production `DATABASE_URL`, migrations have not been applied to Neon, and no Render web service exists. Do not point production traffic at it until the app service and secrets are configured and a migration/health-check run succeeds.
-
-### P1 — Email sending is not activated
-
-The Resend integration is implemented, but there is no verified sender domain or sending API key. No customer email has been sent. Verify a domain you control, create a sending-only key, configure the production secrets, and test delivery to an owned mailbox before enabling alerts.
-
-### P1 — Unsubscribe and privacy controls are missing
-
-There is an email-notification boolean in the user model, but no customer settings or one-click unsubscribe flow. Before sending commercial alerts, implement accessible preference/unsubscribe controls and appropriate privacy, retention, and account-deletion behavior. Raw SAM.gov payloads and notice versions are retained indefinitely by design; document this clearly and review it against the eventual privacy policy.
-
-## Additional engineering risks
-
-- `ProfileBackfillRun` is currently unused.
-- Plan limits are enforced on ordinary model saves; code paths using `bulk_create` or direct SQL can bypass this application-level check. Do not use those paths for customer profile creation.
-- Subscription plan/status fields exist, but there is no billing provider integration or verified entitlement lifecycle. Plans are not yet customer-purchasable.
-- Existing filter-change signals re-evaluate prior matches but do not create matches against all historical notices; the backfill service must close this gap.
-- SAM.gov ingestion is per-notice transactional and evaluates active profiles during each upsert. This is acceptable for a small MVP but will need batching/query optimization as profile and notice volume grows.
-- Monitoring, alerting on failed ingestion/email, backup/restore drills, and operational runbooks are not yet in place.
-- CI uses mocked SAM.gov and Resend requests. A staging PostgreSQL integration test and controlled end-to-end delivery test remain necessary.
-
-## Recommended order of work
-
-1. Implement customer authentication, account settings, and profile dashboard/API.
-2. Build resumable historical backfill and robust incremental pagination.
-3. Add unsubscribe/preferences and privacy/account-deletion controls.
-4. Provision the Render web service and scheduled job; inject secrets without committing them.
-5. Run migrations against the dedicated Neon database and verify health, backups, and restore.
-6. Verify Resend sender domain and test delivery to an owned mailbox.
-7. Run a controlled staging ingestion/backfill, then review logs and duplicate behavior.
-8. Only then consider making PR #1 ready for review and merging.
+1. Add `DJANGO_SECRET_KEY` and the Neon `bidpulse_app` `DATABASE_URL` to Render's environment settings. Add `SAM_API_KEY` there as well if Render will run ingestion directly.
+2. Add GitHub Actions secrets `DJANGO_SECRET_KEY` and `BIDPULSE_DATABASE_URL`; confirm the existing `SAM_API_KEY` secret is present. Then manually dispatch the worker on the feature branch once the database is ready.
+3. Verify a sender domain in Resend; create a sending-only API key; configure `RESEND_API_KEY` and `RESEND_FROM_EMAIL` in Render and the worker environment.
+4. Run the first migration against Neon and verify all tables and indexes.
+5. Complete a controlled staging SAM.gov 90-day load, catch-up sweep, profile backfill, alert delivery, unsubscribe, and password-reset tests.
+6. Add monitoring/notifications for failed polling and email delivery, backup/restore drill, privacy policy and retention disclosure review.
+7. Billing is not integrated. Starter is provisioned by default; Pro/Agency entitlements are currently data-model behavior only and cannot be purchased or managed by customers.
 
 ## Release decision
 
-**Hold release.** The repository foundation is materially stronger after this audit, but the missing customer-facing product, backfill, complete polling, database connection, and email activation are real blockers. PR #1 remains a draft; `main` is untouched and nothing has been deployed.
+**Do not launch yet.** The customer-facing application and core matching/ingestion workflows now exist, but the latest CI result and real staging validation are still pending. Production secrets and email sender verification remain owner-controlled steps.
+
+PR #1 remains a draft. `main` is untouched. The Render service exists but is not running a successful deployment.
