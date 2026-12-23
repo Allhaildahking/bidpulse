@@ -63,20 +63,22 @@ def run_profile_backfill(run, *, limit=MAX_MATCHES_PER_PROFILE, batch_size=BACKF
         batch = list(notices.order_by("-posted_date", "-pk")[:batch_size])
         created = 0
         evaluated = 0
+        total_matches = Match.objects.filter(profile=profile).count()
         for notice in batch:
             existed = Match.objects.filter(profile=profile, notice=notice).exists()
             match, result = evaluate_and_sync_match(profile, notice, now=now)
             evaluated += 1
             if result.matched and not existed and match:
                 created += 1
+                total_matches += 1
             run.last_notice_posted_date = notice.posted_date
             run.last_notice_pk = notice.pk
-            if Match.objects.filter(profile=profile).count() + created >= limit:
+            if total_matches >= limit:
                 break
 
         run.records_evaluated += evaluated
         run.matches_created += created
-        total_after = Match.objects.filter(profile=profile).count()
+        total_after = total_matches
         has_more = False
         if batch and total_after < limit:
             has_more = notices.filter(
