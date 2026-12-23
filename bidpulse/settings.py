@@ -57,11 +57,17 @@ TEMPLATES = [{
 WSGI_APPLICATION = "bidpulse.wsgi.application"
 ASGI_APPLICATION = "bidpulse.asgi.application"
 
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if not DATABASE_URL and not DEBUG:
+    raise ImproperlyConfigured("DATABASE_URL must be set outside local development; refusing to use ephemeral SQLite.")
+
 DATABASES = {
     "default": dj_database_url.config(
-        default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
+        default=DATABASE_URL or f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
         conn_max_age=60,
-        ssl_require=os.environ.get("DATABASE_SSL_REQUIRE", "false").lower() == "true",
+        ssl_require=os.environ.get(
+            "DATABASE_SSL_REQUIRE", "false" if DEBUG else "true"
+        ).lower() == "true",
     )
 }
 
@@ -84,4 +90,8 @@ SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
 SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_SSL_REDIRECT = not DEBUG
+SECURE_HSTS_SECONDS = 31536000 if not DEBUG else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 X_FRAME_OPTIONS = "DENY"
