@@ -184,7 +184,7 @@ def _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=urlopen):
     return data
 
 
-def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, limit=1000, max_pages=2, opener=urlopen, sleep=time.sleep):
+def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, limit=1000, max_pages=2, opener=urlopen, sleep=time.sleep, resume=True):
     """Fetch a bounded window; max_pages is deliberate protection for limited daily API quotas."""
     api_key = api_key or os.environ.get("SAM_API_KEY")
     if not api_key:
@@ -206,8 +206,17 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         state.lease_expires_at = lease_now + timedelta(minutes=10)
         state.save(update_fields=["last_attempt_at", "lease_expires_at", "updated_at"])
 
+    if resume and state.window_posted_from == posted_from and state.window_posted_to == posted_to:
+        offset = state.next_offset
+    else:
+        offset = 0
+        state.window_posted_from = posted_from
+        state.window_posted_to = posted_to
+        state.next_offset = 0
+        state.save(update_fields=["window_posted_from", "window_posted_to", "next_offset", "updated_at"])
+
     run = IngestionRun.objects.create(posted_from=posted_from, posted_to=posted_to)
-    offset = 0
+
     seen_ids = set()
     total = 0
     try:
@@ -233,14 +242,21 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
                 else:
                     run.notices_updated += 1
             offset += len(records)
+            state.next_offset = offset
+            state.save(update_fields=["next_offset", "updated_at"])
             if offset >= total or len(records) < limit:
                 break
             if page_index + 1 < max_pages:
                 sleep(0.2)
 
-        run.status = IngestionRun.Status.SUCCEEDED if offset >= total or total == 0 else IngestionRun.Status.PARTIAL
+        completed = offset >= total or total == 0
+        run.status = IngestionRun.Status.SUCCEEDED if completed else IngestionRun.Status.PARTIAL
         run.completed_at = timezone.now()
         run.save()
+        if completed:
+            state.window_posted_from = None
+            state.window_posted_to = None
+            state.next_offset = 0
         state.last_success_at = timezone.now()
         state.failure_count = 0
         state.last_error = ""
@@ -248,7 +264,8 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         state.lease_expires_at = None
         state.save(update_fields=[
             "last_success_at", "failure_count", "last_error", "next_poll_at",
-            "lease_expires_at", "updated_at",
+            "lease_expires_at", "window_posted_from", "window_posted_to",
+            "next_offset", "updated_at",
         ])
         return run
     except Exception as exc:
