@@ -154,6 +154,14 @@ def account_delete(request):
         return redirect("account_settings")
     user = request.user
     from django.contrib.auth import logout
+    from core.models import AlertItem
+    # Remove account-owned dependent rows in dependency order; shared SAM.gov notices remain.
+    AlertItem.objects.filter(match__profile__user=user).delete()
+    Alert.objects.filter(profile__user=user).delete()
+    Match.objects.filter(profile__user=user).delete()
+    ProfileBackfillRun.objects.filter(profile__user=user).delete()
+    ClientProfile.objects.filter(user=user).delete()
+    Subscription.objects.filter(user=user).delete()
     logout(request)
     user.delete()
     return redirect("signup")
