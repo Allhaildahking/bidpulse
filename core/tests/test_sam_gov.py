@@ -5,8 +5,9 @@ from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
 from django.test import TestCase
+from django.utils import timezone
 
-from core.models import IngestionRun, Notice, NoticeVersion
+from core.models import IngestionRun, Notice, NoticeVersion, PollingState
 from core.sam_gov import SamGovError, _fetch_page, _safe_sam_url, ingest_opportunities, normalize_sam_notice, upsert_sam_notice
 
 
@@ -121,3 +122,15 @@ class SamGovSecurityTests(TestCase):
                     0, 100, opener=failing_open,
                 )
         self.assertNotIn("super-secret", str(caught.exception))
+
+
+    def test_active_ingestion_lease_prevents_overlapping_poll(self):
+        PollingState.objects.create(
+            feed_key="sam_opportunities_p_o",
+            lease_expires_at=timezone.now() + __import__("datetime").timedelta(minutes=5),
+        )
+        with self.assertRaisesRegex(SamGovError, "already running"):
+            ingest_opportunities(
+                date(2026, 12, 20), date(2026, 12, 21), api_key="test-key"
+            )
+        self.assertEqual(IngestionRun.objects.count(), 0)
