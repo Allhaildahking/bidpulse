@@ -11,6 +11,12 @@ on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      diagnostic:
+        description: "Run one bounded SAM.gov page only; skip backfills and email delivery"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -32,6 +38,7 @@ jobs:
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
       RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
       BIDPULSE_BASE_URL: "https://bidpulse-web.onrender.com"
+      DIAGNOSTIC_RUN: ${{ inputs.diagnostic }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -58,7 +65,7 @@ jobs:
         timeout-minutes: 5
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "push" || "$DIAGNOSTIC_RUN" == "true" ]]; then
             echo "Controlled ingestion diagnostic: one 100-record page; backfills and email delivery disabled."
             python manage.py bidpulse_cycle --force-poll --page-size 100 --max-pages 1 --max-seconds 180 --skip-backfills --skip-alerts
           else
