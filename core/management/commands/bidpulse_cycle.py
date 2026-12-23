@@ -30,6 +30,9 @@ class Command(BaseCommand):
             if state.next_offset and state.window_posted_from and state.window_posted_to:
                 posted_from = state.window_posted_from
                 posted_to = state.window_posted_to
+            elif state.catchup_required or not state.initial_backfill_complete:
+                posted_to = now.date()
+                posted_from = posted_to - timedelta(days=89)
             else:
                 posted_to = now.date()
                 posted_from = posted_to - timedelta(days=options["posted_days"])
