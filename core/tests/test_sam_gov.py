@@ -89,7 +89,7 @@ class SamGovIngestionTests(TestCase):
             "opportunitiesData": [sample_payload("SAM-1"), sample_payload("SAM-2")],
         }
         with patch("core.sam_gov._fetch_page", return_value=page), patch(
-            "core.sam_gov.time.monotonic", side_effect=[0, 1, 2, 31]
+            "core.sam_gov.time.monotonic", side_effect=[0, 1, 2, 3, 31]
         ):
             with self.assertRaisesRegex(SamGovError, "checkpoint advanced to offset 1"):
                 ingest_opportunities(
