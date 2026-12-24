@@ -1,0 +1,57 @@
+name: BidPulse isolated SAM.gov resume diagnostic
+
+on:
+  push:
+    branches:
+      - feat/django-foundation
+    paths:
+      - .github/workflows/sam-resume-diagnostic.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bidpulse-isolated-resume-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  resume-diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      DJANGO_DEBUG: "true"
+      DJANGO_SECRET_KEY: "isolated-diagnostic-only-key"
+      DATABASE_URL: "sqlite:////tmp/bidpulse-resume-diagnostic.sqlite3"
+      SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
+      DATABASE_SSL_REQUIRE: "false"
+    steps:
+      - name: Check out feature branch
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check SAM.gov credential is present
+        run: test -n "$SAM_API_KEY"
+
+      - name: Create isolated diagnostic database
+        run: python manage.py migrate --noinput
+
+      - name: Seed a persisted resume cursor at offset 1
+        run: |
+          python manage.py shell -c 'from datetime import timedelta; from django.utils import timezone; from core.models import PollingState; today=timezone.now().date(); state,_=PollingState.objects.get_or_create(feed_key="sam_opportunities_p_o"); state.window_posted_from=today-timedelta(days=89); state.window_posted_to=today; state.next_offset=1; state.next_poll_at=timezone.now(); state.save(); print(f"ISOLATED_CURSOR_SEEDED offset={state.next_offset} window={state.window_posted_from}..{state.window_posted_to}")'
+
+      - name: Resume one real SAM.gov page from offset 1
+        run: |
+          python manage.py bidpulse_cycle --force-poll --page-size 1 --max-pages 1 --max-seconds 180 --skip-backfills --skip-alerts
+
+      - name: Verify the isolated cursor advanced beyond offset 1
+        run: |
+          python manage.py shell -c 'from core.models import PollingState; state=PollingState.objects.get(feed_key="sam_opportunities_p_o"); print(f"ISOLATED_CURSOR_AFTER offset={state.next_offset}"); assert state.next_offset >= 2, f"Expected cursor >= 2 after processing offset 1, got {state.next_offset}"'
