@@ -55,3 +55,4 @@ jobs:
       - name: Verify the isolated cursor advanced beyond offset 1
         run: |
           python manage.py shell -c 'from core.models import PollingState; state=PollingState.objects.get(feed_key="sam_opportunities_p_o"); print(f"ISOLATED_CURSOR_AFTER offset={state.next_offset}"); assert state.next_offset >= 2, f"Expected cursor >= 2 after processing offset 1, got {state.next_offset}"'
+
