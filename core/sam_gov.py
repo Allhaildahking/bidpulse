@@ -228,6 +228,12 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         lease_now = timezone.now()
         if state.lease_expires_at and state.lease_expires_at > lease_now:
             raise SamGovError("A SAM.gov ingestion cycle is already running.")
+        # Recover hard-killed workers; the command budget is at most five minutes.
+        stale_before = lease_now - timedelta(minutes=30)
+        IngestionRun.objects.filter(feed_key=FEED_KEY, status=IngestionRun.Status.RUNNING, started_at__lt=stale_before).update(
+            status=IngestionRun.Status.PARTIAL, completed_at=lease_now,
+            error_detail="Recovered stale run after its worker stopped before finalizing.",
+        )
         state.last_attempt_at = lease_now
         state.lease_expires_at = lease_now + timedelta(minutes=10)
         state.save(update_fields=["last_attempt_at", "lease_expires_at", "updated_at"])
@@ -315,9 +321,10 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             state.window_posted_from = None
             state.window_posted_to = None
             state.next_offset = 0
-        state.last_success_at = timezone.now()
-        state.failure_count = 0
-        state.last_error = ""
+        if completed:
+            state.last_success_at = timezone.now()
+            state.failure_count = 0
+            state.last_error = ""
         state.next_poll_at = timezone.now() + timedelta(minutes=30)
         state.lease_expires_at = None
         state.save(update_fields=[

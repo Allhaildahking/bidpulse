@@ -108,3 +108,27 @@ Release status: **blocked pending secrets, CI, and staging verification**
 **Do not launch yet.** The customer-facing application and core matching/ingestion workflows now exist, but the latest CI result and real staging validation are still pending. Production secrets and email sender verification remain owner-controlled steps.
 
 PR #1 remains a draft. `main` is untouched. The Render service exists but is not running a successful deployment.
+
+
+## Follow-up audit: 2026-12-24
+
+The live production database inspection identified two stale ingestion runs and two queued backfill rows for the same profile and date window. The feature-branch review found these corresponding recovery gaps:
+
+- A worker terminated outside Python exception handling could leave an ingestion run in `running` indefinitely.
+- Backfill queueing did not reuse an active run for an identical profile/date window.
+- The pending-backfill worker did not reconcile duplicate active rows before processing.
+- Partial ingestion updated `last_success_at`, conflating a checkpointed partial run with a fully completed polling window.
+
+### Remediation committed on the feature branch
+
+- Recover ingestion runs older than 30 minutes to `partial` when a new poll acquires the feed lease. The 30-minute threshold exceeds the command's maximum five-minute execution budget.
+- Make backfill queueing idempotent per profile and date window under a profile row lock.
+- Preserve duplicate backfill history but mark later duplicate active rows as `failed` with an explicit superseded reason before processing the oldest row.
+- Update `last_success_at`, clear the failure count, and clear the last error only after a complete ingestion window. Partial runs retain the prior successful-poll timestamp.
+
+### Remaining release risks
+
+- No conditional database uniqueness constraint is added for active backfills because production already contains duplicate active rows; introducing that constraint before a separately planned data reconciliation would make migration unsafe.
+- Backfill processing still needs a concurrency/lease design if multiple independent worker processes are ever allowed to run simultaneously. The current GitHub Actions workflow concurrency group serializes this repository's scheduled worker.
+- Production data recovery is intentionally deferred to the next controlled worker execution. This code change does not modify existing production rows.
+- Billing, verified email sender setup, operational alerting, backup/restore verification, privacy/retention policy, and full staging end-to-end validation remain release blockers.

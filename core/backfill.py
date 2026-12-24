@@ -20,6 +20,14 @@ def queue_profile_backfill(profile, *, days=90):
         raise ValueError(f"Backfill days must be between 1 and {MAX_BACKFILL_DAYS}.")
     posted_to = timezone.now().date()
     posted_from = posted_to - timedelta(days=days - 1)
+    # Serialize queueing per profile and reuse an active run for this window.
+    ClientProfile.objects.select_for_update().get(pk=profile.pk)
+    existing = ProfileBackfillRun.objects.filter(
+        profile=profile, posted_from=posted_from, posted_to=posted_to,
+        status__in=[ProfileBackfillRun.Status.QUEUED, ProfileBackfillRun.Status.RUNNING, ProfileBackfillRun.Status.PARTIAL],
+    ).order_by("created_at", "pk").first()
+    if existing:
+        return existing
     return ProfileBackfillRun.objects.create(
         profile=profile, posted_from=posted_from, posted_to=posted_to
     )
@@ -110,9 +118,24 @@ def process_pending_backfills(*, limit=20, now=None):
         status=ProfileBackfillRun.Status.RUNNING, started_at__lt=stale_before
     ).update(status=ProfileBackfillRun.Status.PARTIAL, started_at=None)
     results = {"processed": 0, "partial": 0, "succeeded": 0, "failed": 0}
+    active_runs = ProfileBackfillRun.objects.filter(
+        status__in=[ProfileBackfillRun.Status.QUEUED, ProfileBackfillRun.Status.RUNNING, ProfileBackfillRun.Status.PARTIAL]
+    ).order_by("created_at", "pk")
+    seen_windows, duplicate_ids = set(), []
+    for candidate in active_runs.only("id", "profile_id", "posted_from", "posted_to"):
+        key = (candidate.profile_id, candidate.posted_from, candidate.posted_to)
+        if key in seen_windows:
+            duplicate_ids.append(candidate.pk)
+        else:
+            seen_windows.add(key)
+    if duplicate_ids:
+        ProfileBackfillRun.objects.filter(pk__in=duplicate_ids).update(
+            status=ProfileBackfillRun.Status.FAILED, completed_at=now,
+            error_detail="Superseded by an earlier active backfill for the same profile and date window.",
+        )
     runs = ProfileBackfillRun.objects.filter(
         status__in=[ProfileBackfillRun.Status.QUEUED, ProfileBackfillRun.Status.PARTIAL]
-    ).order_by("created_at")[:limit]
+    ).order_by("created_at", "pk")[:limit]
     for run in runs:
         try:
             result = run_profile_backfill(run, now=now)

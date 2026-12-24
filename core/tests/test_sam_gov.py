@@ -103,6 +103,17 @@ class SamGovIngestionTests(TestCase):
         self.assertEqual(run.records_seen, 1)
         self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
 
+    def test_stale_running_ingestion_runs_are_recovered_before_new_run(self):
+        from datetime import timedelta
+        stale = IngestionRun.objects.create(posted_from=date(2026, 12, 1), posted_to=date(2026, 12, 20), started_at=timezone.now() - timedelta(hours=1))
+        with patch("core.sam_gov._fetch_page", return_value={"totalRecords": 0, "opportunitiesData": []}):
+            run = ingest_opportunities(date(2026, 12, 20), date(2026, 12, 21), api_key="test-key", limit=1, max_pages=1)
+        stale.refresh_from_db()
+        self.assertEqual(stale.status, IngestionRun.Status.PARTIAL)
+        self.assertIsNotNone(stale.completed_at)
+        self.assertIn("Recovered stale run", stale.error_detail)
+        self.assertEqual(run.status, IngestionRun.Status.SUCCEEDED)
+
     def test_missing_api_key_fails_without_creating_run(self):
         with patch.dict("os.environ", {}, clear=True):
             with self.assertRaises(SamGovError):

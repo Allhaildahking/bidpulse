@@ -68,6 +68,19 @@ class ProfileBackfillTests(TestCase):
         ]
         self.run = queue_profile_backfill(self.profile, days=90)
 
+    def test_queueing_same_active_window_reuses_existing_run(self):
+        duplicate = queue_profile_backfill(self.profile, days=90)
+        self.assertEqual(duplicate.pk, self.run.pk)
+        self.assertEqual(ProfileBackfillRun.objects.filter(profile=self.profile, posted_from=self.run.posted_from, posted_to=self.run.posted_to).count(), 1)
+
+    def test_pending_worker_supersedes_existing_duplicate_runs(self):
+        duplicate = ProfileBackfillRun.objects.create(profile=self.profile, posted_from=self.run.posted_from, posted_to=self.run.posted_to)
+        from core.backfill import process_pending_backfills
+        process_pending_backfills(limit=1)
+        duplicate.refresh_from_db()
+        self.assertEqual(duplicate.status, ProfileBackfillRun.Status.FAILED)
+        self.assertIn("Superseded", duplicate.error_detail)
+
     def test_backfill_resumes_across_batches_without_duplicates(self):
         first = run_profile_backfill(self.run, batch_size=1)
         self.assertEqual(first.status, ProfileBackfillRun.Status.PARTIAL)
