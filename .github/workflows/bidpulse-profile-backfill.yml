@@ -1,0 +1,71 @@
+name: BidPulse profile backfill (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bidpulse-profile-backfill
+  cancel-in-progress: false
+
+jobs:
+  profile-backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out application code
+        uses: actions/checkout@v4
+        with:
+          ref: feat/django-foundation
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Verify database schema is current
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+          DJANGO_DEBUG: "false"
+        run: python manage.py migrate --check
+
+      - name: Process bounded batches until queued backfills are drained
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+          DJANGO_DEBUG: "false"
+        run: |
+          python manage.py shell <<'PY'
+          import json
+          from core.backfill import process_pending_backfills
+          from core.models import ProfileBackfillRun
+
+          pending_statuses = [
+              ProfileBackfillRun.Status.QUEUED,
+              ProfileBackfillRun.Status.RUNNING,
+              ProfileBackfillRun.Status.PARTIAL,
+          ]
+
+          for batch_number in range(1, 11):
+              result = process_pending_backfills(limit=1)
+              print(json.dumps({"batch": batch_number, **result}, sort_keys=True), flush=True)
+              if result["failed"]:
+                  raise SystemExit("A profile backfill batch failed; inspect its persisted error_detail.")
+              if result["succeeded"] + result["partial"] != result["processed"]:
+                  if result["processed"]:
+                      raise SystemExit("Backfill returned inconsistent batch counts.")
+              still_pending = ProfileBackfillRun.objects.filter(status__in=pending_statuses).exists()
+              if not still_pending:
+                  break
+              if not result["processed"]:
+                  raise SystemExit("Backfill work remains but this pass made no progress.")
+          else:
+              raise SystemExit("Backfill work remains after 10 bounded batches; checkpoint preserved.")
+          PY

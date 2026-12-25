@@ -38,7 +38,7 @@ def send_verification_email(user, *, opener=urlopen):
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "Idempotency-Key": f"verify:{user.pk}:{token}",
+            "Idempotency-Key": f"verify:{user.pk}:{user.email.casefold()}",
         },
         method="POST",
     )

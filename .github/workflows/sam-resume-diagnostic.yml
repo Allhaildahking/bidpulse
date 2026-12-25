@@ -3,6 +3,7 @@ name: BidPulse isolated SAM.gov resume diagnostic
 on:
   push:
     branches:
+      - main
       - feat/django-foundation
     paths:
       - .github/workflows/sam-resume-diagnostic.yml
@@ -26,8 +27,10 @@ jobs:
       SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
       DATABASE_SSL_REQUIRE: "false"
     steps:
-      - name: Check out feature branch
+      - name: Check out feature branch code
         uses: actions/checkout@v4
+        with:
+          ref: feat/django-foundation
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -55,4 +58,3 @@ jobs:
       - name: Verify the isolated cursor advanced beyond offset 1
         run: |
           python manage.py shell -c 'from core.models import PollingState; state=PollingState.objects.get(feed_key="sam_opportunities_p_o"); print(f"ISOLATED_CURSOR_AFTER offset={state.next_offset}"); assert state.next_offset >= 2, f"Expected cursor >= 2 after processing offset 1, got {state.next_offset}"'
-
