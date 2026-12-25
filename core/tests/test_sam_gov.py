@@ -142,7 +142,7 @@ class SamGovIngestionTests(TestCase):
     def test_rate_limit_persists_provider_retry_after_without_losing_cursor(self):
         from datetime import timedelta
 
-        retry_at = timezone.now() + timedelta(hours=3)
+        retry_at = (timezone.now() + timedelta(hours=3)).replace(microsecond=0)
 
         def rate_limited(request, timeout):
             raise HTTPError(
