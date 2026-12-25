@@ -1,10 +1,11 @@
 name: BidPulse scheduled ingestion and alerts
 
 on:
-  # Temporary branch-only trigger: runs when this workflow file changes on the
-  # feature branch. This avoids running ingestion on every application commit.
+  # Run a bounded catch-up after workflow updates on main; keep feature-branch
+  # pushes diagnostic-only.
   push:
     branches:
+      - main
       - feat/django-foundation
     paths:
       - .github/workflows/bidpulse-cycle.yml
@@ -67,14 +68,14 @@ jobs:
         timeout-minutes: 5
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "push" || "$DIAGNOSTIC_RUN" == "true" ]]; then
-            echo "Controlled ingestion diagnostic: one 10-record page; backfills and email delivery disabled."
+          if [[ "$GITHUB_REF_NAME" == "feat/django-foundation" || "$DIAGNOSTIC_RUN" == "true" ]]; then
+            echo "Controlled diagnostic: one 10-record page; backfills and email delivery disabled."
             python manage.py bidpulse_cycle --force-poll --page-size 10 --max-pages 1 --max-seconds 180 --skip-backfills --skip-alerts
           else
             if [[ -n "$SL_API_KEY" && -n "$SL_FROM" ]] || [[ -n "$RESEND_API_KEY" && -n "$RESEND_FROM_EMAIL" ]]; then
-              python manage.py bidpulse_cycle --max-pages 4 --page-size 20 --max-seconds 240
+              python manage.py bidpulse_cycle --force-poll --max-pages 4 --page-size 20 --max-seconds 240
             else
               echo "No complete transactional email provider is configured; ingestion will run but alert delivery is skipped."
-              python manage.py bidpulse_cycle --max-pages 1 --page-size 25 --max-seconds 240 --skip-alerts
+              python manage.py bidpulse_cycle --force-poll --max-pages 4 --page-size 20 --max-seconds 240 --skip-alerts
             fi
           fi
