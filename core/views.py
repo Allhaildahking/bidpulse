@@ -151,9 +151,11 @@ def filter_delete(request, profile_id, filter_id):
 
 @login_required
 def account_settings(request):
+    # ModelForm validation mutates its instance before is_valid() returns.
+    # Read the persisted address first so verification is cleared on a real change.
+    previous_email = request.user.email
     form = AccountSettingsForm(request.POST or None, instance=request.user)
     if request.method == "POST" and form.is_valid():
-        previous_email = request.user.email
         # Save the address and clear its verification in one transaction. A worker
         # must never observe a new address with the old address's verified status.
         with transaction.atomic():
