@@ -1,6 +1,7 @@
 """Minimal Django email backend using the Resend API."""
 import json
 import os
+import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -73,17 +74,11 @@ class SendlibertyEmailBackend(BaseEmailBackend):
         sent = 0
         for message in email_messages:
             sender = message.from_email or default_from
-            html_body = message.body
-            for alternative, mimetype in getattr(message, "alternatives", []):
-                if mimetype == "text/html":
-                    html_body = alternative
-                    break
-            if not any(
-                mimetype == "text/html"
-                for _, mimetype in getattr(message, "alternatives", [])
-            ):
-                html_body = f"<pre>{escape(message.body)}</pre>"
-
+            alternatives = getattr(message, "alternatives", [])
+            html_body = next(
+                (body for body, mimetype in alternatives if mimetype == "text/html"),
+                f"<pre>{escape(message.body)}</pre>",
+            )
             payload = {
                 "from": sender,
                 "to": list(message.to),
@@ -107,14 +102,35 @@ class SendlibertyEmailBackend(BaseEmailBackend):
                 },
                 method="POST",
             )
-            try:
-                with urlopen(request, timeout=20) as response:
-                    result = json.loads(response.read() or b"{}")
-                    if response.status not in {200, 201, 202} or result.get("success") is False:
-                        raise RuntimeError("Sendliberty did not confirm email acceptance.")
-            except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError):
-                if self.fail_silently:
-                    continue
-                raise
-            sent += 1
+
+            for attempt in range(2):
+                try:
+                    with urlopen(request, timeout=20) as response:
+                        result = json.loads(response.read() or b"{}")
+                        if (
+                            response.status not in {200, 201, 202}
+                            or not result.get("success")
+                            or not result.get("messageId")
+                        ):
+                            raise RuntimeError(
+                                "Sendliberty did not confirm email acceptance."
+                            )
+                except HTTPError as exc:
+                    if exc.code == 429 and attempt == 0:
+                        try:
+                            delay = float(exc.headers.get("Retry-After", "1"))
+                        except (TypeError, ValueError):
+                            delay = 1
+                        time.sleep(min(max(delay, 0), 5))
+                        continue
+                    if self.fail_silently:
+                        break
+                    raise
+                except (URLError, TimeoutError, ValueError, RuntimeError):
+                    if self.fail_silently:
+                        break
+                    raise
+                else:
+                    sent += 1
+                    break
         return sent
