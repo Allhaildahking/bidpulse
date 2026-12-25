@@ -154,10 +154,14 @@ def account_settings(request):
     form = AccountSettingsForm(request.POST or None, instance=request.user)
     if request.method == "POST" and form.is_valid():
         previous_email = request.user.email
-        user = form.save()
-        if user.email.casefold() != previous_email.casefold():
-            user.email_verified_at = None
-            user.save(update_fields=["email_verified_at"])
+        # Save the address and clear its verification in one transaction. A worker
+        # must never observe a new address with the old address's verified status.
+        with transaction.atomic():
+            user = form.save(commit=False)
+            if user.email.casefold() != previous_email.casefold():
+                user.email_verified_at = None
+            user.save()
+            form.save_m2m()
         messages.success(request, "Account settings updated.")
         if user.email and not user.email_verified_at:
             messages.info(request, "Verify your email before opportunity alerts can be sent.")
