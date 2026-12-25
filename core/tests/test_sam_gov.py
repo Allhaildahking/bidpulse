@@ -1,4 +1,5 @@
 import json
+from email.utils import format_datetime
 from datetime import date
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
@@ -8,7 +9,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from core.models import IngestionRun, Notice, NoticeVersion, PollingState
-from core.sam_gov import SamGovError, _fetch_page, _safe_sam_url, ingest_opportunities, normalize_sam_notice, upsert_sam_notice
+from core.sam_gov import SamGovError, SamGovRateLimitError, _fetch_page, _safe_sam_url, ingest_opportunities, normalize_sam_notice, upsert_sam_notice
 
 
 def sample_payload(notice_id="SAM-1", **overrides):
@@ -137,6 +138,29 @@ class SamGovIngestionTests(TestCase):
             with self.assertRaisesRegex(SamGovError, "rate limit"):
                 _fetch_page("test-key", date(2026, 12, 20), date(2026, 12, 21), 0, 100, opener=rate_limited)
         sleeper.assert_not_called()
+
+    def test_rate_limit_persists_provider_retry_after_without_losing_cursor(self):
+        from datetime import timedelta
+
+        retry_at = timezone.now() + timedelta(hours=3)
+
+        def rate_limited(request, timeout):
+            raise HTTPError(
+                request.full_url, 429, "Too Many Requests",
+                {"Retry-After": format_datetime(retry_at)}, None,
+            )
+
+        with self.assertRaises(SamGovRateLimitError):
+            ingest_opportunities(
+                date(2026, 12, 20), date(2026, 12, 21),
+                api_key="test-key", limit=1, max_pages=1,
+                opener=rate_limited,
+            )
+
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        self.assertGreaterEqual(state.next_poll_at, retry_at)
+        self.assertIsNone(state.lease_expires_at)
+        self.assertEqual(state.next_offset, 0)
 
 
 
