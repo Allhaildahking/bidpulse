@@ -104,13 +104,17 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
 SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 X_FRAME_OPTIONS = "DENY"
 
-# Local development must not require a purchased domain or send real email.
-# With no Resend key, print verification/reset links to the development console.
-if DEBUG and not os.environ.get("RESEND_API_KEY"):
+# Prefer Sendliberty when configured: it sends through connected Gmail without
+# requiring a custom domain. Resend remains available as an alternative.
+if os.environ.get("SL_API_KEY"):
+    EMAIL_BACKEND = "core.email_backend.SendlibertyEmailBackend"
+    DEFAULT_FROM_EMAIL = os.environ.get("SL_FROM", "")
+elif os.environ.get("RESEND_API_KEY"):
+    EMAIL_BACKEND = "core.email_backend.ResendEmailBackend"
+    DEFAULT_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "")
+elif DEBUG:
     EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
-    DEFAULT_FROM_EMAIL = os.environ.get(
-        "RESEND_FROM_EMAIL", "BidPulse <noreply@localhost>"
-    )
+    DEFAULT_FROM_EMAIL = "BidPulse <noreply@localhost>"
 else:
     EMAIL_BACKEND = "core.email_backend.ResendEmailBackend"
     DEFAULT_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "")
