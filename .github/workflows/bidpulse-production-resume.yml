@@ -55,4 +55,4 @@ jobs:
       - name: Resume one production page from the persisted cursor
         timeout-minutes: 4
         run: |
-          python manage.py bidpulse_cycle --force-poll --page-size 10 --max-pages 1 --max-seconds 180 --skip-backfills --skip-alerts
+          python manage.py bidpulse_cycle --page-size 10 --max-pages 1 --max-seconds 180 --skip-backfills --skip-alerts
