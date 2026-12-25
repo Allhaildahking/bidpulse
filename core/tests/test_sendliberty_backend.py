@@ -32,6 +32,7 @@ class SendlibertyEmailBackendTests(SimpleTestCase):
         message = EmailMultiAlternatives(
             "Verify your email",
             "Open this link to verify.",
+            from_email="sender@gmail.com",
             to=["customer@example.com"],
         )
         message.attach_alternative("<p>Verify your email</p>", "text/html")
