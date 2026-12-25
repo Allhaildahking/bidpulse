@@ -1,0 +1,45 @@
+name: BidPulse profile backfill (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bidpulse-profile-backfill
+  cancel-in-progress: false
+
+jobs:
+  profile-backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out application code
+        uses: actions/checkout@v4
+        with:
+          ref: feat/django-foundation
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Verify database schema is current
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+          DJANGO_DEBUG: "false"
+        run: python manage.py migrate --check
+
+      - name: Process one bounded profile backfill batch
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+          DJANGO_DEBUG: "false"
+        run: |
+          python manage.py shell -c "from core.backfill import process_pending_backfills; import json; print(json.dumps(process_pending_backfills(limit=1), sort_keys=True))"
