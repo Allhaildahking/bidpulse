@@ -2,6 +2,10 @@ name: BidPulse controlled production resume
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/bidpulse-production-resume.yml"
 
 permissions:
   contents: read
@@ -24,10 +28,10 @@ jobs:
       RESEND_FROM_EMAIL: ""
       BIDPULSE_BASE_URL: "https://bidpulse-web.onrender.com"
     steps:
-      - name: Check out tested feature-branch application code
+      - name: Check out the tested main-branch application code
         uses: actions/checkout@v4
         with:
-          ref: feat/django-foundation
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5

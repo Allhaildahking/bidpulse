@@ -325,7 +325,9 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             state.last_success_at = timezone.now()
             state.failure_count = 0
             state.last_error = ""
-        state.next_poll_at = timezone.now() + timedelta(minutes=30)
+        # Keep the historical 90-day catch-up moving; return to a 30-minute cadence once complete.
+        poll_interval = 5 if not state.initial_backfill_complete else 30
+        state.next_poll_at = timezone.now() + timedelta(minutes=poll_interval)
         state.lease_expires_at = None
         state.save(update_fields=[
             "last_success_at", "failure_count", "last_error", "next_poll_at",

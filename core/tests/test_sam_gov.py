@@ -82,6 +82,12 @@ class SamGovIngestionTests(TestCase):
         self.assertEqual(run.records_seen, 2)
         self.assertEqual(run.notices_created, 2)
         self.assertEqual(Notice.objects.count(), 2)
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        self.assertGreaterEqual(state.next_poll_at, timezone.now())
+        self.assertLessEqual(
+            state.next_poll_at,
+            timezone.now() + __import__("datetime").timedelta(minutes=5, seconds=1),
+        )
 
     def test_budget_exhaustion_checkpoints_after_last_processed_record(self):
         page = {
