@@ -5,6 +5,7 @@ import logging
 import os
 import time
 from datetime import date, datetime, timedelta, timezone as dt_timezone
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -27,6 +28,29 @@ MATERIAL_FIELDS = ("solicitationNumber", "title", "fullParentPathName", "type", 
 
 class SamGovError(Exception):
     pass
+
+
+class SamGovRateLimitError(SamGovError):
+    def __init__(self, message, *, retry_at):
+        super().__init__(message)
+        self.retry_at = retry_at
+
+
+def _retry_after_datetime(value):
+    """Parse Retry-After seconds or HTTP date, with a safe minimum backoff."""
+    now = timezone.now()
+    retry_at = None
+    if value:
+        try:
+            retry_at = now + timedelta(seconds=max(int(value), 0))
+        except (TypeError, ValueError, OverflowError):
+            try:
+                retry_at = parsedate_to_datetime(value)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=dt_timezone.utc)
+            except (TypeError, ValueError, OverflowError):
+                retry_at = None
+    return max(retry_at or now + timedelta(minutes=5), now + timedelta(minutes=1))
 
 
 def _parse_posted_date(value):
@@ -176,8 +200,11 @@ def _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=urlopen):
             )
             if exc.code == 429:
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                retry_at = _retry_after_datetime(retry_after)
                 suffix = f" Retry-After: {retry_after}." if retry_after else ""
-                raise SamGovError(f"SAM.gov rate limit reached.{suffix}") from exc
+                raise SamGovRateLimitError(
+                    f"SAM.gov rate limit reached.{suffix}", retry_at=retry_at
+                ) from exc
             if exc.code in {500, 502, 503, 504} and attempt == 0:
                 time.sleep(1)
                 continue
@@ -343,5 +370,12 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         state.failure_count += 1
         state.last_error = str(exc)[:4000]
         state.lease_expires_at = None
-        state.save(update_fields=["failure_count", "last_error", "lease_expires_at", "updated_at"])
+        if isinstance(exc, SamGovRateLimitError):
+            state.next_poll_at = exc.retry_at
+        else:
+            retry_minutes = 5 if not state.initial_backfill_complete else 30
+            state.next_poll_at = timezone.now() + timedelta(minutes=retry_minutes)
+        state.save(update_fields=[
+            "failure_count", "last_error", "lease_expires_at", "next_poll_at", "updated_at"
+        ])
         raise
