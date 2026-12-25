@@ -51,10 +51,10 @@ jobs:
               print(json.dumps({"batch": batch_number, **result}, sort_keys=True), flush=True)
               if result["failed"]:
                   raise SystemExit("A profile backfill batch failed; inspect its persisted error_detail.")
-              if result["succeeded"] or not result["processed"]:
+              if not result["processed"]:
                   break
-              if not result["partial"]:
-                  raise SystemExit("Backfill stopped without reaching a terminal state.")
+              if result["succeeded"] + result["partial"] != result["processed"]:
+                  raise SystemExit("Backfill returned inconsistent batch counts.")
           else:
               raise SystemExit("Backfill remains partial after 10 bounded batches; checkpoint preserved.")
           PY
