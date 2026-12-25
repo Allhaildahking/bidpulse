@@ -36,7 +36,7 @@ jobs:
           DJANGO_DEBUG: "false"
         run: python manage.py migrate --check
 
-      - name: Process bounded batches until this profile backfill finishes
+      - name: Process bounded batches until queued backfills are drained
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
@@ -45,16 +45,27 @@ jobs:
           python manage.py shell <<'PY'
           import json
           from core.backfill import process_pending_backfills
+          from core.models import ProfileBackfillRun
+
+          pending_statuses = [
+              ProfileBackfillRun.Status.QUEUED,
+              ProfileBackfillRun.Status.RUNNING,
+              ProfileBackfillRun.Status.PARTIAL,
+          ]
 
           for batch_number in range(1, 11):
               result = process_pending_backfills(limit=1)
               print(json.dumps({"batch": batch_number, **result}, sort_keys=True), flush=True)
               if result["failed"]:
                   raise SystemExit("A profile backfill batch failed; inspect its persisted error_detail.")
-              if not result["processed"]:
-                  break
               if result["succeeded"] + result["partial"] != result["processed"]:
-                  raise SystemExit("Backfill returned inconsistent batch counts.")
+                  if result["processed"]:
+                      raise SystemExit("Backfill returned inconsistent batch counts.")
+              still_pending = ProfileBackfillRun.objects.filter(status__in=pending_statuses).exists()
+              if not still_pending:
+                  break
+              if not result["processed"]:
+                  raise SystemExit("Backfill work remains but this pass made no progress.")
           else:
-              raise SystemExit("Backfill remains partial after 10 bounded batches; checkpoint preserved.")
+              raise SystemExit("Backfill work remains after 10 bounded batches; checkpoint preserved.")
           PY
