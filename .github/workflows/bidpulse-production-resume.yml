@@ -1,0 +1,54 @@
+name: BidPulse controlled production resume
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bidpulse-production-resume
+  cancel-in-progress: false
+
+jobs:
+  resume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DATABASE_SSL_REQUIRE: "true"
+      SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
+      RESEND_API_KEY: ""
+      RESEND_FROM_EMAIL: ""
+      BIDPULSE_BASE_URL: "https://bidpulse-web.onrender.com"
+    steps:
+      - name: Check out tested feature-branch application code
+        uses: actions/checkout@v4
+        with:
+          ref: feat/django-foundation
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check required runtime secrets
+        shell: bash
+        run: |
+          test -n "$DJANGO_SECRET_KEY"
+          test -n "$DATABASE_URL"
+          test -n "$SAM_API_KEY"
+
+      - name: Verify database schema without changing it
+        run: python manage.py migrate --check
+
+      - name: Resume one production page from the persisted cursor
+        timeout-minutes: 4
+        run: |
+          python manage.py bidpulse_cycle --force-poll --page-size 10 --max-pages 1 --max-seconds 180 --skip-backfills --skip-alerts
