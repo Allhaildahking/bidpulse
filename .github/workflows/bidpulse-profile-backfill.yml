@@ -13,7 +13,7 @@ concurrency:
 jobs:
   profile-backfill:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Check out application code
         uses: actions/checkout@v4
@@ -36,10 +36,21 @@ jobs:
           DJANGO_DEBUG: "false"
         run: python manage.py migrate --check
 
-      - name: Process one bounded profile backfill batch
+      - name: Process bounded batches until this profile backfill finishes
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
           DJANGO_DEBUG: "false"
         run: |
-          python manage.py shell -c "from core.backfill import process_pending_backfills; import json; print(json.dumps(process_pending_backfills(limit=1), sort_keys=True))"
+          python manage.py shell <<'PY'
+          import json
+          from core.backfill import process_pending_backfills
+
+          for batch_number in range(1, 11):
+              result = process_pending_backfills(limit=1)
+              print(json.dumps({"batch": batch_number, **result}, sort_keys=True), flush=True)
+              if result["failed"] or result["succeeded"] or not result["processed"]:
+                  break
+          else:
+              raise SystemExit("Backfill remains partial after 10 bounded batches; checkpoint preserved.")
+          PY
