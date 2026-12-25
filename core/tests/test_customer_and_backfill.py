@@ -10,6 +10,23 @@ from core.models import ClientProfile, Match, Notice, ProfileBackfillRun, Subscr
 
 
 class CustomerApplicationTests(TestCase):
+    def test_changing_account_email_clears_verification_atomically(self):
+        user = User.objects.create_user(
+            username="email-change", email="old@example.com",
+            password="test-password-123", email_verified_at=timezone.now(),
+        )
+        self.client.force_login(user)
+        response = self.client.post(reverse("account_settings"), {
+            "email": "new@example.com",
+            "notification_email": "",
+            "email_notifications_enabled": "on",
+            "timezone": "America/New_York",
+        })
+        self.assertEqual(response.status_code, 302)
+        user.refresh_from_db()
+        self.assertEqual(user.email, "new@example.com")
+        self.assertIsNone(user.email_verified_at)
+
     def test_signup_creates_starter_account_and_first_profile(self):
         response = self.client.post(reverse("signup"), {
             "username": "consultant",
