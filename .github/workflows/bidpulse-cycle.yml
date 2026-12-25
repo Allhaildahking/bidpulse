@@ -1,0 +1,73 @@
+name: BidPulse scheduled ingestion and alerts
+
+on:
+  # Temporary branch-only trigger: runs when this workflow file changes on the
+  # feature branch. This avoids running ingestion on every application commit.
+  push:
+    branches:
+      - feat/django-foundation
+    paths:
+      - .github/workflows/bidpulse-cycle.yml
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      diagnostic:
+        description: "Run one bounded SAM.gov page only; skip backfills and email delivery"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bidpulse-cycle
+  cancel-in-progress: false
+
+jobs:
+  cycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    env:
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DATABASE_SSL_REQUIRE: "true"
+      SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
+      BIDPULSE_BASE_URL: "https://bidpulse-web.onrender.com"
+      DIAGNOSTIC_RUN: ${{ inputs.diagnostic }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check required runtime secrets
+        run: |
+          test -n "$DJANGO_SECRET_KEY"
+          test -n "$DATABASE_URL"
+          test -n "$SAM_API_KEY"
+
+      - name: Apply database migrations
+        run: python manage.py migrate --noinput
+
+      - name: Run bounded BidPulse cycle
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" || "$DIAGNOSTIC_RUN" == "true" ]]; then
+            echo "Controlled ingestion diagnostic: one 10-record page; backfills and email delivery disabled."
+            python manage.py bidpulse_cycle --force-poll --page-size 10 --max-pages 1 --max-seconds 180 --skip-backfills --skip-alerts
+          else
+            python manage.py bidpulse_cycle --max-pages 1 --page-size 25 --max-seconds 240
+          fi
