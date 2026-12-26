@@ -1,4 +1,4 @@
-name: BidPulse controlled production resume
+name: Brassfern controlled production resume
 
 on:
   workflow_dispatch:
