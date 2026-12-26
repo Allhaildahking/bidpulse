@@ -128,7 +128,7 @@ class ProfileBackfillTests(TestCase):
         token = signing.dumps(
             {"uid": user.pk, "email": user.email.casefold()}, salt="bidpulse.email.verify"
         )
-        response = self.client.get(reverse("verify_email", kwargs={"token": token}))
+        response = self.client.post(reverse("verify_email", kwargs={"token": token}))
         self.assertEqual(response.status_code, 200)
         user.refresh_from_db()
         self.assertIsNotNone(user.email_verified_at)
