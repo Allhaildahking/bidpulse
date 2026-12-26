@@ -69,6 +69,15 @@ class PersistentAuthRateLimitTests(TestCase):
         self.assertEqual(self.client.post(resend_url).status_code, 302)
         self.assertEqual(self.client.post(resend_url).status_code, 429)
 
+    def test_blocked_ip_cannot_create_unbounded_random_token_buckets(self):
+        first = reverse("verify_email", kwargs={"token": "first-random-token"})
+        second = reverse("verify_email", kwargs={"token": "second-random-token"})
+        self.assertEqual(self.client.post(first).status_code, 200)
+        blocked = self.client.post(second)
+        self.assertEqual(blocked.status_code, 429)
+        # One IP bucket and only the first token bucket should exist.
+        self.assertEqual(RateLimitBucket.objects.count(), 2)
+
     def test_fixed_window_expires_and_allows_new_attempts(self):
         url = reverse("signup")
         self.client.post(url, {})
