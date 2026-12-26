@@ -44,8 +44,11 @@ def signup(request):
 @login_required
 def dashboard(request):
     profiles = ClientProfile.objects.filter(user=request.user, archived_at__isnull=True)
+    active_profiles = ClientProfile.objects.filter(
+        user=request.user, is_active=True, archived_at__isnull=True
+    )
     active_matches = Match.objects.filter(
-        profile__user=request.user, status=Match.Status.ACTIVE
+        profile__in=active_profiles, status=Match.Status.ACTIVE
     ).select_related("profile", "notice").order_by("-matched_at")[:25]
     subscription = request.user.subscriptions.filter(
         status__in=[Subscription.Status.TRIALING, Subscription.Status.ACTIVE]
@@ -55,13 +58,13 @@ def dashboard(request):
         "profiles": profiles,
         "active_matches": active_matches,
         "active_match_count": Match.objects.filter(
-            profile__user=request.user, status=Match.Status.ACTIVE
+            profile__in=active_profiles, status=Match.Status.ACTIVE
         ).count(),
         "profile_count": profiles.count(),
         "profile_limit": plan.profile_limit,
         "plan": plan,
         "pending_alerts": Alert.objects.filter(
-            profile__user=request.user, status=Alert.Status.PENDING
+            profile__in=active_profiles, status=Alert.Status.PENDING
         ).count(),
         "backfills": ProfileBackfillRun.objects.filter(
             profile__user=request.user
