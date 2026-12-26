@@ -21,6 +21,6 @@ class Migration(migrations.Migration):
         ),
         migrations.AddIndex(
             model_name="ratelimitbucket",
-            index=models.Index(fields=["updated_at"], name="core_ratelim_updated_7b6c1a_idx"),
+            index=models.Index(fields=["updated_at"], name="core_rlb_updated_idx"),
         ),
     ]
