@@ -1,6 +1,5 @@
 import re
 
-from django.conf import settings
 from django.core import mail
 from django.test import TestCase, override_settings
 from django.urls import reverse
