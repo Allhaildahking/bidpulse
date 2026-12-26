@@ -56,6 +56,24 @@ def _has_successful_alert_for_activation(match, kind=None):
     return items.exists()
 
 
+def _has_digest_delivery_for_activation(match):
+    """Treat sent or retryable digest items as covered, but not exhausted failures."""
+    items = AlertItem.objects.filter(
+        match=match,
+        created_at__gte=match.matched_at,
+        alert__kind=Alert.Kind.DIGEST,
+    ).exclude(alert__status=Alert.Status.CANCELLED)
+    for item in items.select_related("alert"):
+        alert = item.alert
+        if alert.status == Alert.Status.SENT:
+            return True
+        if alert.status in {Alert.Status.PENDING, Alert.Status.SENDING}:
+            return True
+        if alert.status == Alert.Status.FAILED and alert.attempt_count < MAX_ATTEMPTS:
+            return True
+    return False
+
+
 def _has_urgent_delivery_for_activation(match, now):
     """Avoid digest duplication while an urgent delivery is pending or has succeeded."""
     items = AlertItem.objects.filter(
@@ -135,6 +153,7 @@ def queue_profile_alerts(now=None):
             if (
                 len(urgent_items) != 1
                 or not _match_is_current(urgent_items[0].match, now)
+                or urgent_items[0].created_at < urgent_items[0].match.matched_at
                 or not _urgent_deadline_eligible(urgent_items[0].match, now)
             ):
                 urgent_alert.status = Alert.Status.CANCELLED
@@ -176,7 +195,7 @@ def queue_profile_alerts(now=None):
         digest_key = f"digest:{profile.id}:{local_date.isoformat()}"
         digest_matches = [
             match for match in matches
-            if not _has_successful_alert_for_activation(match, Alert.Kind.DIGEST)
+            if not _has_digest_delivery_for_activation(match)
             and not _has_urgent_delivery_for_activation(match, now)
         ]
         if not digest_matches:
@@ -453,6 +472,7 @@ def deliver_pending_alerts(*, limit=50, sender=None, now=None):
                 if (
                     not urgent_plan
                     or len(eligible_items) != 1
+                    or eligible_items[0].created_at < eligible_items[0].match.matched_at
                     or not _urgent_deadline_eligible(eligible_items[0].match, now)
                 ):
                     alert.status = Alert.Status.CANCELLED
