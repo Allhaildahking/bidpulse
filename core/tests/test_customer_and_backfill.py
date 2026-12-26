@@ -40,6 +40,10 @@ class CustomerApplicationTests(TestCase):
         self.assertTrue(user.subscriptions.filter(plan=Subscription.Plan.STARTER).exists())
         self.assertEqual(user.client_profiles.count(), 1)
         self.assertTrue(ProfileBackfillRun.objects.filter(profile__user=user).exists())
+        self.assertIsNone(user.email_verified_at)
+        self.assertTrue(self.client.session.get("_auth_user_id"))
+        dashboard = self.client.get(reverse("dashboard"))
+        self.assertContains(dashboard, "Email verification required")
 
     def test_dashboard_requires_authentication(self):
         response = self.client.get(reverse("dashboard"))
