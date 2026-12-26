@@ -2,10 +2,10 @@ import json
 from datetime import datetime, timedelta, timezone as dt_timezone
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from core.alerts import _email_content, deliver_pending_alerts, queue_profile_alerts, send_resend_email
+from core.alerts import _email_content, deliver_pending_alerts, queue_profile_alerts, send_resend_email, send_sendliberty_email
 from core.models import Alert, AlertItem, ClientProfile, Match, Notice, Subscription, User
 
 
@@ -52,7 +52,7 @@ class AlertPipelineTests(TestCase):
         queue_profile_alerts(now=self.now)
         self.assertEqual(Alert.objects.count(), 0)
 
-    def test_missing_resend_credentials_leave_alert_pending(self):
+    def test_missing_email_provider_credentials_leave_alert_pending(self):
         queue_profile_alerts(now=self.now)
         with patch.dict("os.environ", {}, clear=True):
             result = deliver_pending_alerts(now=self.now)
@@ -85,6 +85,53 @@ class AlertPipelineTests(TestCase):
         self.assertEqual(captured["idempotency"], alert.idempotency_key)
         self.assertEqual(captured["payload"]["to"], ["owner@example.com"])
         self.assertIn("IT modernization", captured["payload"]["text"])
+
+
+
+    @override_settings(
+        EMAIL_BACKEND="core.email_backend.SendlibertyEmailBackend",
+        DEFAULT_FROM_EMAIL="Brassfern <sender@gmail.com>",
+    )
+    @patch.dict(
+        "os.environ",
+        {"SL_API_KEY": "test-key", "SL_FROM": "sender@gmail.com"},
+        clear=True,
+    )
+    @patch("core.alerts.send_sendliberty_email")
+    def test_default_delivery_selects_sendliberty_when_configured(self, sender):
+        queue_profile_alerts(now=self.now)
+
+        result = deliver_pending_alerts(now=self.now)
+
+        alert = Alert.objects.get()
+        sender.assert_called_once_with(alert)
+        self.assertEqual(result["sent"], 1)
+        alert.refresh_from_db()
+        self.assertEqual(alert.status, Alert.Status.SENT)
+
+    @override_settings(
+        EMAIL_BACKEND="core.email_backend.SendlibertyEmailBackend",
+        DEFAULT_FROM_EMAIL="Brassfern <sender@gmail.com>",
+    )
+    @patch.dict(
+        "os.environ",
+        {"SL_API_KEY": "test-key", "SL_FROM": "sender@gmail.com"},
+        clear=True,
+    )
+    @patch("core.alerts.EmailMultiAlternatives")
+    def test_sendliberty_alert_uses_brassfern_sender_and_copy(self, email_message):
+        queue_profile_alerts(now=self.now)
+        alert = Alert.objects.get()
+        email_message.return_value.send.return_value = 1
+
+        send_sendliberty_email(alert)
+
+        kwargs = email_message.call_args.kwargs
+        self.assertEqual(kwargs["from_email"], "Brassfern <sender@gmail.com>")
+        self.assertEqual(kwargs["to"], ["owner@example.com"])
+        self.assertIn("Brassfern", kwargs["subject"])
+        html_body = email_message.return_value.attach_alternative.call_args.args[0]
+        self.assertIn("Brassfern", html_body)
 
 
     def test_future_scheduled_alert_is_not_delivered_early(self):
