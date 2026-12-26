@@ -175,7 +175,7 @@ def _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=urlopen):
     }
     request = Request(
         f"{API_URL}?{urlencode(params)}",
-        headers={"Accept": "application/json", "User-Agent": "BidPulse/0.1"},
+        headers={"Accept": "application/json", "User-Agent": "Brassfern/1.0"},
     )
     for attempt in range(2):
         started = time.monotonic()
