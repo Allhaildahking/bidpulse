@@ -1,4 +1,4 @@
-# BidPulse Data Schema — Approved Baseline
+# Brassfern Data Schema — Approved Baseline
 
 Status: approved by project owner on 2026-12-22.
 
