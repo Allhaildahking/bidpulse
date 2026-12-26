@@ -161,7 +161,9 @@ class SessionSecurityTests(TestCase):
         )
 
     def test_login_rotates_session_key(self):
-        self.client.get(reverse("login"))
+        session = self.client.session
+        session["pre_auth_marker"] = "keep"
+        session.save()
         before = self.client.session.session_key
         self.assertTrue(
             self.client.login(
@@ -170,6 +172,7 @@ class SessionSecurityTests(TestCase):
         )
         after = self.client.session.session_key
         self.assertNotEqual(before, after)
+        self.assertEqual(self.client.session.get("pre_auth_marker"), "keep")
 
     def test_logout_is_post_only_and_ends_session(self):
         self.client.force_login(self.user)
