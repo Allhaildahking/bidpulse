@@ -1,4 +1,7 @@
-"""Send one delivery smoke-test message to the configured Brassfern sender mailbox."""
+"""Send one delivery smoke-test message to the configured Brassfern sender mailbox.
+
+This command is intended for controlled internal smoke tests, never customer lists.
+"""
 import os
 from email.utils import parseaddr
 
