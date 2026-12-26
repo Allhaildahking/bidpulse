@@ -48,7 +48,7 @@ def _bucket_keys(request, endpoint):
     elif endpoint == "verify_email":
         # Do not store the signed verification token or email address.
         keys.append(("token", path))
-    elif endpoint == "resend_verification":
+    elif endpoint in {"resend_verification", "account_delete"}:
         user_id = getattr(request, "user", None)
         if user_id is not None and user_id.is_authenticated:
             keys.append(("account", str(user_id.pk)))
@@ -174,4 +174,6 @@ class PersistentAuthRateLimitMiddleware:
             return "verify_email"
         if path == "/settings/resend-verification/":
             return "resend_verification"
+        if path == "/settings/delete-account/":
+            return "account_delete"
         return None
