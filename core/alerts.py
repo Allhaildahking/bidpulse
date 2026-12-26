@@ -108,7 +108,7 @@ def queue_profile_alerts(now=None):
 
 
 def _unsubscribe_url(user):
-    base_url = os.environ.get("BIDPULSE_BASE_URL", "").rstrip("/")
+    base_url = (os.environ.get("BRASSFERN_BASE_URL") or os.environ.get("BIDPULSE_BASE_URL", "")).rstrip("/")
     if not base_url:
         return ""
     token = signing.dumps({"uid": user.pk}, salt="bidpulse.email.unsubscribe")
