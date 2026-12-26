@@ -1,7 +1,8 @@
-"""Database-backed throttling for public authentication and recovery endpoints."""
+"""Database-backed throttling and response hardening for Brassfern."""
 import hashlib
 import hmac
 import math
+import re
 from datetime import timedelta
 
 from django.conf import settings
@@ -48,10 +49,10 @@ def _bucket_keys(request, endpoint):
     elif endpoint == "verify_email":
         # Do not store the signed verification token or email address.
         keys.append(("token", path))
-    elif endpoint in {"resend_verification", "account_delete"}:
-        user_id = getattr(request, "user", None)
-        if user_id is not None and user_id.is_authenticated:
-            keys.append(("account", str(user_id.pk)))
+    elif endpoint in {"resend_verification", "account_delete", "profile_create", "profile_filter"}:
+        user = getattr(request, "user", None)
+        if user is not None and user.is_authenticated:
+            keys.append(("account", str(user.pk)))
 
     return [_digest(f"{endpoint}:{scope}", value) for scope, value in keys]
 
@@ -134,7 +135,7 @@ def _consume_buckets(key_hashes, policy):
 
 
 class PersistentAuthRateLimitMiddleware:
-    """Rate-limit credential and recovery POSTs across all app workers."""
+    """Rate-limit authentication, recovery and costly account mutations."""
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -176,4 +177,30 @@ class PersistentAuthRateLimitMiddleware:
             return "resend_verification"
         if path == "/settings/delete-account/":
             return "account_delete"
+        if path == "/profiles/new/":
+            return "profile_create"
+        if re.fullmatch(r"/profiles/\d+/", path) and request.POST.get("action") == "add_filter":
+            return "profile_filter"
         return None
+
+
+class SecurityHeadersMiddleware:
+    """Apply a restrictive CSP and browser security headers outside local debug."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        if not settings.DEBUG:
+            script_policy = "'self' 'unsafe-inline'" if request.path_info.startswith("/admin/") else "'self'"
+            response["Content-Security-Policy"] = (
+                "default-src 'self'; base-uri 'self'; object-src 'none'; "
+                "frame-ancestors 'none'; form-action 'self'; "
+                f"script-src {script_policy}; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "font-src 'self' data:; connect-src 'self'; upgrade-insecure-requests"
+            )
+            response["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+            response["X-Permitted-Cross-Domain-Policies"] = "none"
+        return response
