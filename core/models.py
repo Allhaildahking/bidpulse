@@ -441,4 +441,4 @@ class RateLimitBucket(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        indexes = [models.Index(fields=["updated_at"])]
+        indexes = [models.Index(fields=["updated_at"], name="core_rlb_updated_idx")]
