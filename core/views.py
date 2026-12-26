@@ -217,10 +217,7 @@ def unsubscribe(request, token):
 @require_POST
 def unsubscribe_one_click(request, token):
     """RFC 8058 endpoint; the signed token is the bearer authorization."""
-    if (
-        request.content_type != "application/x-www-form-urlencoded"
-        or request.POST.get("List-Unsubscribe") != "One-Click"
-    ):
+    if request.POST.get("List-Unsubscribe") != "One-Click":
         return HttpResponseBadRequest("Invalid one-click unsubscribe request.")
     try:
         payload = signing.loads(
