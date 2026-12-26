@@ -115,6 +115,19 @@ def _unsubscribe_url(user):
     return base_url + reverse("unsubscribe", kwargs={"token": token})
 
 
+def _unsubscribe_headers(user):
+    """Build RFC 8058 headers for mailbox-provider one-click unsubscribe."""
+    base_url = (os.environ.get("BRASSFERN_BASE_URL") or os.environ.get("BIDPULSE_BASE_URL", "")).rstrip("/")
+    if not base_url.startswith("https://"):
+        return {}
+    token = signing.dumps({"uid": user.pk}, salt="bidpulse.email.unsubscribe")
+    url = base_url + reverse("unsubscribe_one_click", kwargs={"token": token})
+    return {
+        "List-Unsubscribe": f"<{url}>",
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    }
+
+
 def _email_content(alert):
     items = list(alert.items.select_related("match__notice").order_by("match__matched_at"))
     if not items:
@@ -174,12 +187,9 @@ def send_resend_email(alert, *, api_key=None, from_email=None, opener=urlopen):
         "html": html_body,
         "text": text_body,
     }
-    unsubscribe_url = _unsubscribe_url(alert.profile.user)
-    if unsubscribe_url:
-        payload["headers"] = {
-            "List-Unsubscribe": f"<{unsubscribe_url}>",
-            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-        }
+    unsubscribe_headers = _unsubscribe_headers(alert.profile.user)
+    if unsubscribe_headers:
+        payload["headers"] = unsubscribe_headers
     request = Request(
         RESEND_URL,
         data=json.dumps(payload).encode("utf-8"),
