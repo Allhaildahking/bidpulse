@@ -429,3 +429,16 @@ class PollingState(models.Model):
 
     def __str__(self):
         return self.feed_key
+
+
+class RateLimitBucket(models.Model):
+    """Persistent fixed-window counter; keys are HMACs, never raw IPs or identifiers."""
+
+    key_hash = models.CharField(max_length=64, unique=True)
+    window_started_at = models.DateTimeField()
+    attempts = models.PositiveIntegerField(default=0)
+    blocked_until = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["updated_at"])]
