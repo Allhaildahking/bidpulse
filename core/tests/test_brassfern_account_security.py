@@ -1,5 +1,4 @@
 import re
-from unittest.mock import patch
 
 from django.conf import settings
 from django.core import mail
@@ -176,7 +175,6 @@ class SessionSecurityTests(TestCase):
         dashboard = self.client.get(reverse("dashboard"))
         self.assertEqual(dashboard.status_code, 302)
 
-    @override_settings(SESSION_COOKIE_SECURE=True, CSRF_COOKIE_SECURE=True)
-    def test_production_cookie_security_defaults_are_enabled(self):
-        self.assertTrue(settings.SESSION_COOKIE_SECURE)
-        self.assertTrue(settings.CSRF_COOKIE_SECURE)
+    def test_secure_cookie_flags_follow_debug_mode(self):
+        self.assertEqual(settings.SESSION_COOKIE_SECURE, not settings.DEBUG)
+        self.assertEqual(settings.CSRF_COOKIE_SECURE, not settings.DEBUG)
