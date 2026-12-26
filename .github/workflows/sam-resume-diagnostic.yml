@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   resume-diagnostic:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -21,10 +22,10 @@ jobs:
       SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
       DATABASE_SSL_REQUIRE: "false"
     steps:
-      - name: Check out feature branch code
+      - name: Check out trusted main-branch code
         uses: actions/checkout@v4
         with:
-          ref: feat/django-foundation
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
