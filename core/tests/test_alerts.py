@@ -77,14 +77,19 @@ class AlertPipelineTests(TestCase):
                 def read(self): return b'{"id":"email_test_123"}'
             return Response()
 
-        message_id = send_resend_email(
-            alert, api_key="unit-test-key", from_email="alerts@example.com", opener=fake_open
-        )
+        with patch.dict("os.environ", {"BIDPULSE_BASE_URL": "https://brassfern.example"}):
+            message_id = send_resend_email(
+                alert, api_key="unit-test-key", from_email="alerts@example.com", opener=fake_open
+            )
         self.assertEqual(message_id, "email_test_123")
         self.assertEqual(captured["authorization"], "Bearer unit-test-key")
         self.assertEqual(captured["idempotency"], alert.idempotency_key)
         self.assertEqual(captured["payload"]["to"], ["owner@example.com"])
         self.assertIn("IT modernization", captured["payload"]["text"])
+        headers = captured["payload"]["headers"]
+        self.assertEqual(headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click")
+        self.assertIn("/one-click/", headers["List-Unsubscribe"])
+        self.assertIn("https://brassfern.example/", headers["List-Unsubscribe"])
 
 
 
