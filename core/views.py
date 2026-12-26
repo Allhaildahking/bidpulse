@@ -37,7 +37,7 @@ def signup(request):
             messages.info(request, "Check your inbox to verify your email. Opportunity alerts stay off until verification.")
         except Exception:
             messages.warning(request, "Your account is ready, but email verification could not be sent yet. Configure the sender and resend from Settings.")
-        messages.success(request, "Your BidPulse account is ready. Your first profile is being matched against recent notices.")
+        messages.success(request, "Your Brassfern account is ready. Your first profile is being matched against recent notices.")
         return redirect("profile_detail", profile_id=profile.pk)
     return render(request, "core/signup.html", {"form": form})
 
