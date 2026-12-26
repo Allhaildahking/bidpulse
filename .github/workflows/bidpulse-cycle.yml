@@ -71,6 +71,10 @@ jobs:
       - name: Apply database migrations
         run: python manage.py migrate --noinput
 
+      - name: Prune expired authentication rate-limit buckets
+        if: github.ref_name == 'main'
+        run: python manage.py prune_rate_limit_buckets --retention-hours 48
+
       - name: Run bounded Brassfern cycle
         timeout-minutes: 5
         shell: bash

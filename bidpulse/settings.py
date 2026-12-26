@@ -40,6 +40,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "core.middleware.PersistentAuthRateLimitMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -118,3 +119,21 @@ elif DEBUG:
 else:
     EMAIL_BACKEND = "core.email_backend.ResendEmailBackend"
     DEFAULT_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "")
+
+
+# The app is deployed behind Render's reverse proxy. Only trust the rightmost
+# forwarded address added by that proxy; never trust the leftmost client value.
+BRASSFERN_TRUST_X_FORWARDED_FOR = os.environ.get(
+    "BRASSFERN_TRUST_X_FORWARDED_FOR", "true"
+).lower() == "true"
+
+# Fixed-window limits are shared by every web worker through PostgreSQL.
+BRASSFERN_RATE_LIMITS = {
+    "login": {"window_seconds": 15 * 60, "max_attempts": 8},
+    "signup": {"window_seconds": 60 * 60, "max_attempts": 5},
+    "password_reset": {"window_seconds": 60 * 60, "max_attempts": 5},
+    "password_reset_confirm": {"window_seconds": 15 * 60, "max_attempts": 10},
+    "verify_email": {"window_seconds": 60 * 60, "max_attempts": 20},
+    "resend_verification": {"window_seconds": 60 * 60, "max_attempts": 5},
+    "account_delete": {"window_seconds": 15 * 60, "max_attempts": 5},
+}
