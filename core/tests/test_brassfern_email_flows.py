@@ -2,7 +2,6 @@ import os
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.core.management import CommandError
 from django.test import SimpleTestCase, override_settings
 
 from core.accounts import send_verification_email
