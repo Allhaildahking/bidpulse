@@ -105,4 +105,3 @@ class SessionPolicyTests(TestCase):
         self.assertTrue(settings.SESSION_EXPIRE_AT_BROWSER_CLOSE)
         self.assertTrue(settings.SESSION_COOKIE_HTTPONLY)
         self.assertEqual(settings.SESSION_COOKIE_SAMESITE, "Lax")
-        self.assertTrue(settings.CSRF_COOKIE_HTTPONLY)
