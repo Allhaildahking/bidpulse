@@ -1,19 +1,18 @@
 name: Brassfern sender email smoke test
 
 on:
-  push:
-    branches:
-      - feat/django-foundation
-    paths:
-      - core/management/commands/send_brassfern_test_email.py
-      - .github/workflows/brassfern-email-smoke.yml
+  workflow_dispatch:
+    inputs:
+      recipient:
+        description: "One test recipient (leave blank to use SL_FROM)"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   send-test-email:
-    if: contains(github.event.head_commit.message, '[email-smoke]')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:
@@ -21,19 +20,29 @@ jobs:
       DJANGO_SECRET_KEY: local-only-brassfern-email-smoke-test-key
       SL_API_KEY: ${{ secrets.SL_API_KEY }}
       SL_FROM: ${{ secrets.SL_FROM }}
+      BRASSFERN_TEST_RECIPIENT: ${{ inputs.recipient }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
+
       - name: Install dependencies
         run: pip install -r requirements.txt
+
       - name: Confirm sender secrets are present
         run: |
           test -n "$SL_API_KEY"
           test -n "$SL_FROM"
-      - name: Send one test email to the configured sender mailbox
-        run: python manage.py send_brassfern_test_email
+
+      - name: Send one test email
+        run: |
+          if [ -n "$BRASSFERN_TEST_RECIPIENT" ]; then
+            python manage.py send_brassfern_test_email --to "$BRASSFERN_TEST_RECIPIENT"
+          else
+            python manage.py send_brassfern_test_email
+          fi
