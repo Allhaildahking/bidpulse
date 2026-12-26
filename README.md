@@ -1,77 +1,85 @@
-# BidPulse
+# Brassfern
 
-BidPulse monitors SAM.gov solicitation and presolicitation notices, matches them against consultant-managed client profiles, and sends verified email alerts.
+Brassfern is a procurement-intelligence platform for consultants and small contractors. It monitors SAM.gov solicitation and presolicitation notices, matches opportunities against saved client profiles, and delivers email alerts.
 
-## Current status
+The GitHub repository and Django package retain their original technical identifiers (bidpulse) to avoid breaking deployment configuration. The customer-facing product name is Brassfern.
 
-The Django backend, customer signup/login, workspace dashboard, client profiles, matching filters, account settings, password recovery, email verification/unsubscribe, SAM.gov ingestion, resumable 90-day history loading, and Resend alert pipeline are implemented on `feat/django-foundation`. This remains **pre-release**: CI must pass on the latest head; production infrastructure and secrets are not connected; billing, operational monitoring, and a full staging delivery/restore test remain outstanding. See [the engineering audit](docs/ENGINEERING_AUDIT_2026-12-23.md).
+## Current release status
+
+- The Django application is deployed at https://bidpulse-web.onrender.com.
+- The production health endpoint is responding successfully.
+- Customer signup, login, workspace, client profiles, matching, account settings, email verification, password recovery, and unsubscribe flows are implemented.
+- PostgreSQL is the production database. The Render start command applies migrations before starting Gunicorn.
+- Transactional email uses Sendliberty when SL_API_KEY and SL_FROM are configured; Resend remains an optional fallback.
+- Automated tests cover the Django application, SAM.gov ingestion, matching, backfills, alerts, and Sendliberty's email backend.
+
+This is an active release, not a claim that every operational feature is complete. SAM.gov historical ingestion remains subject to the provider's rate limits. Billing, expanded monitoring, and a real inbox delivery check remain release follow-ups.
 
 ## Stack
 
 - Python 3.12
 - Django 5.2
-- PostgreSQL (SQLite is used only as a local development fallback)
+- PostgreSQL
 - SAM.gov Opportunities Public API v2
-- Resend for transactional email (integration implemented; verified sender and production credentials still required)
+- Sendliberty (Gmail OAuth) for transactional email; Resend is supported as an alternative
+- GitHub Actions for bounded ingestion and scheduled processing
+- Render for the web service
 
 ## Local setup
 
 1. Create and activate a Python 3.12 virtual environment.
 2. Install dependencies:
 
-   ```bash
    pip install -r requirements.txt
-   ```
 
-3. Set environment variables:
+3. Configure environment variables:
 
-   - `DJANGO_SECRET_KEY`: required for any non-local deployment.
-   - `DJANGO_DEBUG`: set to `true` only for local development.
-   - `DJANGO_ALLOWED_HOSTS`: comma-separated hostnames.
-   - `DATABASE_URL`: PostgreSQL connection URL. If omitted, local SQLite is used only when `DJANGO_DEBUG=true`.
-   - `BIDPULSE_BASE_URL`: public HTTPS origin used for email verification and unsubscribe links.
-   - For the scheduled GitHub worker, add Actions secrets `DJANGO_SECRET_KEY`, `BIDPULSE_DATABASE_URL`, and `SAM_API_KEY`. Add `RESEND_API_KEY` and `RESEND_FROM_EMAIL` when email delivery is ready.
-   - For the Render web service, configure `DJANGO_SECRET_KEY`, `DATABASE_URL`, `SAM_API_KEY`, `RESEND_API_KEY`, and `RESEND_FROM_EMAIL` in its secret environment settings. Never commit these values.
-   - `SAM_API_KEY`: server-side SAM.gov Opportunities Public API key; never expose it to browser code.
-   - `RESEND_API_KEY`: Resend sending-only API key.
-   - `RESEND_FROM_EMAIL`: verified sender, for example `BidPulse <alerts@your-domain.com>`.
+- DJANGO_SECRET_KEY: required outside local development.
+- DJANGO_DEBUG: set to true only for local development.
+- DJANGO_ALLOWED_HOSTS: comma-separated hostnames.
+- DATABASE_URL: PostgreSQL connection URL. SQLite is used only when DJANGO_DEBUG=true.
+- BIDPULSE_BASE_URL: existing environment-variable name for the public HTTPS origin used in verification and unsubscribe links.
+- SAM_API_KEY: SAM.gov API key. Keep it server-side.
+- SL_API_KEY and SL_FROM: Sendliberty API key and connected sender address.
+- Alternatively, RESEND_API_KEY and RESEND_FROM_EMAIL configure the Resend backend.
 
-4. Generate and apply migrations:
+Never commit secrets or paste them into source files.
 
-   ```bash
-   python manage.py makemigrations core
+4. Apply migrations and create an administrator:
+
    python manage.py migrate
    python manage.py createsuperuser
-   ```
 
 5. Run checks and tests:
 
-   ```bash
    python manage.py check
    python manage.py test
-   ```
 
 ## SAM.gov ingestion
 
-Set `SAM_API_KEY` in the server environment, then run:
+The ingestion worker uses the official SAM.gov Opportunities Public API v2 and limits results to solicitations and presolicitations. Historical loading is resumable and bounded; the cursor is preserved when SAM.gov returns a rate-limit response. The worker honors the provider's Retry-After value rather than forcing requests through a quota window.
 
-```bash
-python manage.py ingest_sam --posted-from 2026-12-01 --posted-to 2026-12-23 --limit 1000 --max-pages 2
-```
+Run a controlled local cycle with:
 
-The command defaults to a one-day posted-date window and two pages to avoid exhausting low-quota keys. The scheduled cycle first loads a 90-day window in resumable batches, performs a 90-day catch-up sweep, then switches to overlapping two-day polling. Partial windows retain their page offset. Each request uses the official v2 endpoint and filters to solicitations and presolicitations. CI mocks API responses; the separate live smoke workflow uses the GitHub `SAM_API_KEY` secret and fetches at most one record.
+   python manage.py bidpulse_cycle
 
-Run the combined scheduler cycle with `python manage.py bidpulse_cycle`. It checks SAM.gov every 30 minutes, while the included GitHub Actions worker is scheduled every 15 minutes. The schedule activates after this branch is merged into the repository's default branch; it can also be manually dispatched on the feature branch after the required Actions secrets are configured. The same cycle processes queued 90-day per-profile backfills in bounded batches (maximum 500 matches per profile). Pro/Agency users receive one urgent email per new daily match; Starter users receive a daily digest after 08:00 in their profile timezone. Email delivery stays pending until a sender domain is verified and `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and `BIDPULSE_BASE_URL` are configured. Customer email addresses must be verified before alerts are queued. Signed verification, password-reset, and one-click unsubscribe flows use Resend.
+Production ingestion is managed by GitHub Actions. Do not reset the production cursor or run an unbounded backfill to work around provider limits.
 
-## Approved schema
+## Email configuration
 
-See [docs/APPROVED_SCHEMA.md](docs/APPROVED_SCHEMA.md) for the signed-off models, matching rules, alert idempotency contract, retention policy, and operational defaults.
+Sendliberty sends through a Gmail or Google Workspace account connected with Google's OAuth flow. No custom sending domain is required for this setup.
 
-## Security notes
+Configure these values in the Render web service and GitHub Actions repository secrets:
 
-- Never commit API keys, database credentials, Resend tokens, or production secret keys.
-- Use environment variables or the deployment platform's secret manager.
+- SL_API_KEY
+- SL_FROM
+
+The connected Gmail account must be authorized in Sendliberty. Keep the API key private. Do not send test messages to customers without their consent; use an internal test inbox for delivery checks.
+
+## Security and operations
+
+- Keep SAM.gov, Sendliberty, database, and Django secrets in provider secret managers.
 - Production must use PostgreSQL and HTTPS.
-- Run `python manage.py collectstatic --noinput` during the Render build. The service start command applies migrations before starting Gunicorn.
-- The Render service is configured with auto-deploy disabled until the required secrets are present and staging validation is complete.
-- SAM.gov API keys must remain server-side; never expose them in browser code.
+- The Render build collects static files; the start command applies migrations before Gunicorn starts.
+- Email alerts require a verified customer email address.
+- SAM.gov ingestion is quota-limited. Respect stored retry times and preserve ingestion state.
