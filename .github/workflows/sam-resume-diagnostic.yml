@@ -1,4 +1,4 @@
-name: BidPulse isolated SAM.gov resume diagnostic
+name: Brassfern isolated SAM.gov resume diagnostic
 
 on:
   push:
