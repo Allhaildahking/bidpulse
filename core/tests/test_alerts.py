@@ -516,3 +516,51 @@ class AlertPipelineTests(TestCase):
         next_digest = Alert.objects.exclude(pk=first.pk).get()
         self.assertEqual(next_digest.kind, Alert.Kind.DIGEST)
         self.assertTrue(next_digest.items.filter(match=self.match).exists())
+
+
+    def test_daily_digest_is_not_released_before_0800_local(self):
+        before_release = self.now - timedelta(hours=3)
+        result = queue_profile_alerts(now=before_release)
+        self.assertEqual(result["alerts_created"], 0)
+        self.assertFalse(Alert.objects.exists())
+
+        release_time = self.now - timedelta(hours=2)
+        result = queue_profile_alerts(now=release_time)
+        digest = Alert.objects.get(kind=Alert.Kind.DIGEST)
+        self.assertEqual(result["alerts_created"], 1)
+        self.assertEqual(
+            digest.scheduled_for,
+            datetime(2026, 12, 23, 13, 0, tzinfo=dt_timezone.utc),
+        )
+
+    def test_digest_items_are_not_added_after_first_send_attempt(self):
+        queue_profile_alerts(now=self.now)
+        digest = Alert.objects.get(kind=Alert.Kind.DIGEST)
+        first = deliver_pending_alerts(
+            now=self.now, sender=lambda alert: (_ for _ in ()).throw(RuntimeError("temporary"))
+        )
+        self.assertEqual(first["failed"], 1)
+        original_count = digest.items.count()
+
+        later_notice = Notice.objects.create(
+            sam_notice_id="ALERT-AFTER-ATTEMPT", title="Late discovery",
+            notice_type="Solicitation",
+        )
+        later_match = Match.objects.create(
+            profile=self.profile, notice=later_notice, status=Match.Status.ACTIVE,
+            matched_at=self.now + timedelta(minutes=10),
+            last_evaluated_at=self.now + timedelta(minutes=10),
+        )
+        queue_profile_alerts(now=self.now + timedelta(minutes=15))
+
+        digest.refresh_from_db()
+        self.assertEqual(digest.items.count(), original_count)
+        self.assertFalse(digest.items.filter(match=later_match).exists())
+
+    def test_inactive_notice_is_not_added_to_digest(self):
+        self.notice.is_active = False
+        self.notice.save(update_fields=["is_active"])
+
+        queue_profile_alerts(now=self.now)
+
+        self.assertFalse(Alert.objects.exists())
