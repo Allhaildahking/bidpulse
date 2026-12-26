@@ -2,10 +2,28 @@
 import json
 import os
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from django.core.mail.backends.base import BaseEmailBackend
+
+
+def _retry_after_seconds(value):
+    """Parse Retry-After as seconds or an HTTP date."""
+    if not value:
+        return None
+    try:
+        return max(float(value), 0.0)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            return max((retry_at - datetime.now(timezone.utc)).total_seconds(), 0.0)
+        except (TypeError, ValueError, OverflowError):
+            return None
 
 
 class ResendEmailBackend(BaseEmailBackend):
@@ -116,12 +134,10 @@ class SendlibertyEmailBackend(BaseEmailBackend):
                                 "Sendliberty did not confirm email acceptance."
                             )
                 except HTTPError as exc:
-                    if exc.code == 429 and attempt == 0:
-                        try:
-                            delay = float(exc.headers.get("Retry-After", "1"))
-                        except (TypeError, ValueError):
-                            delay = 1
-                        time.sleep(min(max(delay, 0), 5))
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    delay = _retry_after_seconds(retry_after)
+                    if exc.code == 429 and attempt == 0 and delay is not None and delay <= 5:
+                        time.sleep(delay)
                         continue
                     if self.fail_silently:
                         break
