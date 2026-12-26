@@ -4,14 +4,14 @@ from django.contrib import messages
 from django.contrib.auth import login
 from django.core import signing
 from django.core.signing import BadSignature, SignatureExpired
-from django.http import HttpResponseBadRequest
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
-from django.http import HttpResponseForbidden, JsonResponse
+from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.db import connection
 from django.core.exceptions import ValidationError
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_http_methods
 
 from core.backfill import queue_profile_backfill
@@ -44,8 +44,11 @@ def signup(request):
 @login_required
 def dashboard(request):
     profiles = ClientProfile.objects.filter(user=request.user, archived_at__isnull=True)
+    active_profiles = ClientProfile.objects.filter(
+        user=request.user, is_active=True, archived_at__isnull=True
+    )
     active_matches = Match.objects.filter(
-        profile__user=request.user, status=Match.Status.ACTIVE
+        profile__in=active_profiles, status=Match.Status.ACTIVE
     ).select_related("profile", "notice").order_by("-matched_at")[:25]
     subscription = request.user.subscriptions.filter(
         status__in=[Subscription.Status.TRIALING, Subscription.Status.ACTIVE]
@@ -55,13 +58,13 @@ def dashboard(request):
         "profiles": profiles,
         "active_matches": active_matches,
         "active_match_count": Match.objects.filter(
-            profile__user=request.user, status=Match.Status.ACTIVE
+            profile__in=active_profiles, status=Match.Status.ACTIVE
         ).count(),
         "profile_count": profiles.count(),
         "profile_limit": plan.profile_limit,
         "plan": plan,
         "pending_alerts": Alert.objects.filter(
-            profile__user=request.user, status=Alert.Status.PENDING
+            profile__in=active_profiles, status=Alert.Status.PENDING
         ).count(),
         "backfills": ProfileBackfillRun.objects.filter(
             profile__user=request.user
@@ -212,6 +215,28 @@ def unsubscribe(request, token):
         user.save(update_fields=["email_notifications_enabled"])
         return render(request, "core/unsubscribed.html")
     return render(request, "core/unsubscribe_confirm.html", {"token": token})
+
+@csrf_exempt
+@require_POST
+def unsubscribe_one_click(request, token):
+    """RFC 8058 endpoint; the signed token is the bearer authorization."""
+    if request.POST.get("List-Unsubscribe") != "One-Click":
+        return HttpResponseBadRequest("Invalid one-click unsubscribe request.")
+    try:
+        payload = signing.loads(
+            token, salt="bidpulse.email.unsubscribe", max_age=365 * 24 * 60 * 60
+        )
+    except (BadSignature, SignatureExpired):
+        return HttpResponseBadRequest("This unsubscribe link is invalid or expired.")
+
+    from core.models import User
+
+    user = User.objects.filter(pk=payload.get("uid")).first()
+    if user and user.email_notifications_enabled:
+        user.email_notifications_enabled = False
+        user.save(update_fields=["email_notifications_enabled"])
+    # Do not reveal whether the account still exists to the mail provider.
+    return HttpResponse(status=204)
 
 
 @login_required

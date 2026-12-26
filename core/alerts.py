@@ -2,7 +2,7 @@
 import html
 import json
 import os
-from datetime import datetime, time, timedelta
+from datetime import time, timedelta
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
@@ -43,9 +43,21 @@ def _recipient(profile):
     return destination
 
 
-def _local_day_start(now, tz):
-    local_date = timezone.localtime(now, tz).date()
-    return datetime.combine(local_date, time.min, tzinfo=tz), local_date
+def _matches_since_last_successful_alert(profile, kind, now):
+    """Return active matches not covered by the last successfully sent alert."""
+    last_sent_at = Alert.objects.filter(
+        profile=profile,
+        kind=kind,
+        status=Alert.Status.SENT,
+        sent_at__isnull=False,
+    ).order_by("-sent_at").values_list("sent_at", flat=True).first()
+    window_start = last_sent_at or (now - timedelta(days=1))
+    return Match.objects.filter(
+        profile=profile,
+        status=Match.Status.ACTIVE,
+        matched_at__gt=window_start,
+        matched_at__lte=now,
+    ).select_related("notice").order_by("matched_at", "id")
 
 
 def queue_profile_alerts(now=None):
@@ -63,15 +75,15 @@ def queue_profile_alerts(now=None):
             continue
         counts["profiles_checked"] += 1
         tz = ZoneInfo(profile.user.timezone or "America/New_York")
-        day_start, local_date = _local_day_start(now, tz)
-        matches = Match.objects.filter(
-            profile=profile, status=Match.Status.ACTIVE, matched_at__gte=day_start, matched_at__lte=now
-        ).select_related("notice").order_by("matched_at", "id")
+        local_date = timezone.localtime(now, tz).date()
         plan = _active_plan(profile.user)
 
         if plan in {Subscription.Plan.PRO, Subscription.Plan.AGENCY}:
+            # Recover every active match since the last successful urgent delivery.
+            # Include the activation timestamp so a re-opened match can alert again.
+            matches = _matches_since_last_successful_alert(profile, Alert.Kind.URGENT, now)
             for match in matches:
-                key = f"urgent:{profile.id}:{match.id}"
+                key = f"urgent:{profile.id}:{match.id}:{match.matched_at.isoformat()}"
                 alert, created = Alert.objects.get_or_create(
                     idempotency_key=key,
                     defaults={
@@ -87,18 +99,31 @@ def queue_profile_alerts(now=None):
                     counts["items_added"] += int(item_created)
         else:
             # Starter digest is released at 08:00 in the user's own timezone.
-            if timezone.localtime(now, tz).time() < time(8, 0) or not matches.exists():
+            if timezone.localtime(now, tz).time() < time(8, 0):
                 continue
-            key = f"digest:{profile.id}:{local_date.isoformat()}"
-            alert, created = Alert.objects.get_or_create(
-                idempotency_key=key,
-                defaults={
-                    "profile": profile,
-                    "kind": Alert.Kind.DIGEST,
-                    "recipient_email": recipient,
-                    "scheduled_for": now,
-                },
-            )
+            matches = _matches_since_last_successful_alert(profile, Alert.Kind.DIGEST, now)
+            if not matches.exists():
+                continue
+
+            # Keep retrying one unsent digest instead of creating overlapping daily digests.
+            alert = Alert.objects.filter(
+                profile=profile,
+                kind=Alert.Kind.DIGEST,
+                status__in=[Alert.Status.PENDING, Alert.Status.FAILED],
+                attempt_count__lt=MAX_ATTEMPTS,
+            ).order_by("created_at", "pk").first()
+            created = False
+            if alert is None:
+                key = f"digest:{profile.id}:{local_date.isoformat()}"
+                alert, created = Alert.objects.get_or_create(
+                    idempotency_key=key,
+                    defaults={
+                        "profile": profile,
+                        "kind": Alert.Kind.DIGEST,
+                        "recipient_email": recipient,
+                        "scheduled_for": now,
+                    },
+                )
             counts["alerts_created"] += int(created)
             if alert.status in {Alert.Status.PENDING, Alert.Status.FAILED}:
                 for match in matches:
@@ -115,8 +140,25 @@ def _unsubscribe_url(user):
     return base_url + reverse("unsubscribe", kwargs={"token": token})
 
 
+def _unsubscribe_headers(user):
+    """Build RFC 8058 headers for mailbox-provider one-click unsubscribe."""
+    base_url = (os.environ.get("BRASSFERN_BASE_URL") or os.environ.get("BIDPULSE_BASE_URL", "")).rstrip("/")
+    if not base_url.startswith("https://"):
+        return {}
+    token = signing.dumps({"uid": user.pk}, salt="bidpulse.email.unsubscribe")
+    url = base_url + reverse("unsubscribe_one_click", kwargs={"token": token})
+    return {
+        "List-Unsubscribe": f"<{url}>",
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    }
+
+
 def _email_content(alert):
-    items = list(alert.items.select_related("match__notice").order_by("match__matched_at"))
+    items = list(
+        alert.items.filter(match__status=Match.Status.ACTIVE)
+        .select_related("match__notice")
+        .order_by("match__matched_at")
+    )
     if not items:
         raise AlertDeliveryError("Alert has no items.")
     urgent = alert.kind == Alert.Kind.URGENT
@@ -174,12 +216,9 @@ def send_resend_email(alert, *, api_key=None, from_email=None, opener=urlopen):
         "html": html_body,
         "text": text_body,
     }
-    unsubscribe_url = _unsubscribe_url(alert.profile.user)
-    if unsubscribe_url:
-        payload["headers"] = {
-            "List-Unsubscribe": f"<{unsubscribe_url}>",
-            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-        }
+    unsubscribe_headers = _unsubscribe_headers(alert.profile.user)
+    if unsubscribe_headers:
+        payload["headers"] = unsubscribe_headers
     request = Request(
         RESEND_URL,
         data=json.dumps(payload).encode("utf-8"),
@@ -274,10 +313,35 @@ def deliver_pending_alerts(*, limit=50, sender=None, now=None):
     )
     for alert_id in alert_ids:
         with transaction.atomic():
-            alert = Alert.objects.select_for_update().get(pk=alert_id)
+            alert = Alert.objects.select_for_update().select_related("profile__user").get(pk=alert_id)
             if alert.status not in {Alert.Status.PENDING, Alert.Status.FAILED} or alert.attempt_count >= MAX_ATTEMPTS:
                 counts["skipped"] += 1
                 continue
+
+            profile = alert.profile
+            user = profile.user
+            current_recipient = _recipient(profile)
+            if (
+                not profile.is_active
+                or profile.archived_at is not None
+                or not user.email_notifications_enabled
+                or not user.email_verified_at
+                or not current_recipient
+                or current_recipient.casefold() != alert.recipient_email.casefold()
+            ):
+                alert.status = Alert.Status.CANCELLED
+                alert.last_error = "Delivery cancelled because the profile or verified email is no longer eligible."
+                alert.save(update_fields=["status", "last_error", "updated_at"])
+                counts["skipped"] += 1
+                continue
+
+            if not alert.items.filter(match__status=Match.Status.ACTIVE).exists():
+                alert.status = Alert.Status.CANCELLED
+                alert.last_error = "Delivery cancelled because no active matches remain."
+                alert.save(update_fields=["status", "last_error", "updated_at"])
+                counts["skipped"] += 1
+                continue
+
             alert.status = Alert.Status.SENDING
             alert.attempt_count += 1
             alert.last_error = ""

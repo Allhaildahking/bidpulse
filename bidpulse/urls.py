@@ -34,6 +34,7 @@ urlpatterns = [
     path("profiles/<int:profile_id>/archive/", views.profile_archive, name="profile_archive"),
     path("profiles/<int:profile_id>/filters/<int:filter_id>/delete/", views.filter_delete, name="filter_delete"),
     path("unsubscribe/<str:token>/", views.unsubscribe, name="unsubscribe"),
+    path("unsubscribe/<str:token>/one-click/", views.unsubscribe_one_click, name="unsubscribe_one_click"),
     path("verify-email/<str:token>/", verify_email, name="verify_email"),
     path("settings/resend-verification/", views.resend_verification, name="resend_verification"),
     path("settings/", views.account_settings, name="account_settings"),

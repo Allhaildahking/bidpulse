@@ -6,6 +6,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from core.alerts import _email_content, deliver_pending_alerts, queue_profile_alerts, send_resend_email, send_sendliberty_email
+from core.matching import evaluate_and_sync_match
 from core.models import Alert, AlertItem, ClientProfile, Match, Notice, Subscription, User
 
 
@@ -44,13 +45,188 @@ class AlertPipelineTests(TestCase):
         queue_profile_alerts(now=self.now)
         alert = Alert.objects.get()
         self.assertEqual(alert.kind, Alert.Kind.URGENT)
-        self.assertEqual(alert.idempotency_key, f"urgent:{self.profile.id}:{self.match.id}")
+        self.assertEqual(alert.idempotency_key, f"urgent:{self.profile.id}:{self.match.id}:{self.match.matched_at.isoformat()}")
+
+    def test_starter_digest_catches_matches_created_after_the_previous_digest(self):
+        queue_profile_alerts(now=self.now)
+        first = Alert.objects.get()
+        first.status = Alert.Status.SENT
+        first.sent_at = self.now
+        first.save(update_fields=["status", "sent_at", "updated_at"])
+
+        later_notice = Notice.objects.create(
+            sam_notice_id="ALERT-2",
+            title="Network security services",
+            notice_type="Solicitation",
+            ui_link="https://sam.gov/opp/example-2/view",
+        )
+        later_match = Match.objects.create(
+            profile=self.profile,
+            notice=later_notice,
+            status=Match.Status.ACTIVE,
+            matched_at=self.now + timedelta(hours=2),
+            last_evaluated_at=self.now + timedelta(hours=2),
+        )
+
+        next_digest_at = self.now + timedelta(days=1)
+        queue_profile_alerts(now=next_digest_at)
+        second = Alert.objects.exclude(pk=first.pk).get()
+        self.assertEqual(second.kind, Alert.Kind.DIGEST)
+        self.assertEqual(second.items.count(), 1)
+        self.assertEqual(second.items.get().match_id, later_match.pk)
+
+    def test_starter_reuses_a_retryable_digest_instead_of_creating_another(self):
+        queue_profile_alerts(now=self.now)
+        first = Alert.objects.get()
+        first.status = Alert.Status.FAILED
+        first.attempt_count = 1
+        first.save(update_fields=["status", "attempt_count", "updated_at"])
+
+        later_notice = Notice.objects.create(
+            sam_notice_id="ALERT-3",
+            title="Cloud hosting services",
+            notice_type="Solicitation",
+            ui_link="https://sam.gov/opp/example-3/view",
+        )
+        later_match = Match.objects.create(
+            profile=self.profile,
+            notice=later_notice,
+            status=Match.Status.ACTIVE,
+            matched_at=self.now + timedelta(days=1),
+            last_evaluated_at=self.now + timedelta(days=1),
+        )
+
+        queue_profile_alerts(now=self.now + timedelta(days=1))
+        self.assertEqual(Alert.objects.count(), 1)
+        first.refresh_from_db()
+        self.assertEqual(first.items.count(), 2)
+        self.assertTrue(first.items.filter(match=later_match).exists())
+
+    def test_pro_urgent_alerts_catch_up_after_a_delivery_gap(self):
+        Subscription.objects.create(
+            user=self.user, plan=Subscription.Plan.PRO, status=Subscription.Status.ACTIVE
+        )
+        queue_profile_alerts(now=self.now)
+        first = Alert.objects.get()
+        first.status = Alert.Status.SENT
+        first.sent_at = self.now
+        first.save(update_fields=["status", "sent_at", "updated_at"])
+
+        later_notice = Notice.objects.create(
+            sam_notice_id="ALERT-4",
+            title="Managed IT services",
+            notice_type="Solicitation",
+            ui_link="https://sam.gov/opp/example-4/view",
+        )
+        later_match = Match.objects.create(
+            profile=self.profile,
+            notice=later_notice,
+            status=Match.Status.ACTIVE,
+            matched_at=self.now + timedelta(hours=2),
+            last_evaluated_at=self.now + timedelta(hours=2),
+        )
+
+        queue_profile_alerts(now=self.now + timedelta(days=1))
+        second = Alert.objects.exclude(pk=first.pk).get()
+        self.assertEqual(second.kind, Alert.Kind.URGENT)
+        self.assertEqual(second.items.get().match_id, later_match.pk)
+
+    def test_reactivated_pro_match_gets_a_new_urgent_alert(self):
+        Subscription.objects.create(
+            user=self.user, plan=Subscription.Plan.PRO, status=Subscription.Status.ACTIVE
+        )
+        queue_profile_alerts(now=self.now)
+        first = Alert.objects.get()
+        first.status = Alert.Status.SENT
+        first.sent_at = self.now
+        first.save(update_fields=["status", "sent_at", "updated_at"])
+
+        self.match.status = Match.Status.NO_LONGER_MATCHES
+        self.match.save(update_fields=["status", "updated_at"])
+        reactivated_at = self.now + timedelta(days=2)
+        evaluate_and_sync_match(self.profile, self.notice, now=reactivated_at)
+        self.match.refresh_from_db()
+        self.assertEqual(self.match.matched_at, reactivated_at)
+
+        queue_profile_alerts(now=reactivated_at)
+        second = Alert.objects.exclude(pk=first.pk).get()
+        self.assertNotEqual(second.idempotency_key, first.idempotency_key)
+        self.assertEqual(second.items.get().match_id, self.match.pk)
+
 
     def test_notifications_disabled_prevents_alert_creation(self):
         self.user.email_notifications_enabled = False
         self.user.save(update_fields=["email_notifications_enabled"])
         queue_profile_alerts(now=self.now)
         self.assertEqual(Alert.objects.count(), 0)
+
+    def test_queued_alert_is_cancelled_after_user_unsubscribes(self):
+        queue_profile_alerts(now=self.now)
+        self.user.email_notifications_enabled = False
+        self.user.save(update_fields=["email_notifications_enabled"])
+        sent = []
+
+        result = deliver_pending_alerts(now=self.now, sender=lambda alert: sent.append(alert.pk))
+
+        alert = Alert.objects.get()
+        self.assertEqual(sent, [])
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(alert.status, Alert.Status.CANCELLED)
+
+    def test_queued_alert_is_cancelled_after_profile_is_archived(self):
+        queue_profile_alerts(now=self.now)
+        self.profile.is_active = False
+        self.profile.archived_at = self.now
+        self.profile.save(update_fields=["is_active", "archived_at", "updated_at"])
+        sent = []
+
+        result = deliver_pending_alerts(now=self.now, sender=lambda alert: sent.append(alert.pk))
+
+        alert = Alert.objects.get()
+        self.assertEqual(sent, [])
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(alert.status, Alert.Status.CANCELLED)
+
+    def test_queued_alert_is_cancelled_when_all_matches_are_withdrawn(self):
+        queue_profile_alerts(now=self.now)
+        self.match.status = Match.Status.WITHDRAWN
+        self.match.save(update_fields=["status", "updated_at"])
+        sent = []
+
+        result = deliver_pending_alerts(now=self.now, sender=lambda alert: sent.append(alert.pk))
+
+        alert = Alert.objects.get()
+        self.assertEqual(sent, [])
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(alert.status, Alert.Status.CANCELLED)
+
+    def test_email_body_omits_withdrawn_matches_when_other_matches_remain(self):
+        queue_profile_alerts(now=self.now)
+        alert = Alert.objects.get()
+        later_notice = Notice.objects.create(
+            sam_notice_id="ALERT-5",
+            title="Active cloud migration opportunity",
+            notice_type="Solicitation",
+            ui_link="https://sam.gov/opp/example-5/view",
+        )
+        later_match = Match.objects.create(
+            profile=self.profile,
+            notice=later_notice,
+            status=Match.Status.ACTIVE,
+            matched_at=self.now + timedelta(minutes=1),
+            last_evaluated_at=self.now + timedelta(minutes=1),
+        )
+        AlertItem.objects.create(alert=alert, match=later_match)
+        self.match.status = Match.Status.WITHDRAWN
+        self.match.save(update_fields=["status", "updated_at"])
+
+        _, html_body, text_body = _email_content(alert)
+
+        self.assertNotIn("IT modernization services", html_body)
+        self.assertNotIn("IT modernization services", text_body)
+        self.assertIn("Active cloud migration opportunity", html_body)
+        self.assertIn("Active cloud migration opportunity", text_body)
+
 
     def test_missing_email_provider_credentials_leave_alert_pending(self):
         queue_profile_alerts(now=self.now)
@@ -77,14 +253,19 @@ class AlertPipelineTests(TestCase):
                 def read(self): return b'{"id":"email_test_123"}'
             return Response()
 
-        message_id = send_resend_email(
-            alert, api_key="unit-test-key", from_email="alerts@example.com", opener=fake_open
-        )
+        with patch.dict("os.environ", {"BIDPULSE_BASE_URL": "https://brassfern.example"}):
+            message_id = send_resend_email(
+                alert, api_key="unit-test-key", from_email="alerts@example.com", opener=fake_open
+            )
         self.assertEqual(message_id, "email_test_123")
         self.assertEqual(captured["authorization"], "Bearer unit-test-key")
         self.assertEqual(captured["idempotency"], alert.idempotency_key)
         self.assertEqual(captured["payload"]["to"], ["owner@example.com"])
         self.assertIn("IT modernization", captured["payload"]["text"])
+        headers = captured["payload"]["headers"]
+        self.assertEqual(headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click")
+        self.assertIn("/one-click/", headers["List-Unsubscribe"])
+        self.assertIn("https://brassfern.example/", headers["List-Unsubscribe"])
 
 
 
