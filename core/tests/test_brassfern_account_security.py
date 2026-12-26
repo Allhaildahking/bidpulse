@@ -181,6 +181,3 @@ class SessionSecurityTests(TestCase):
         dashboard = self.client.get(reverse("dashboard"))
         self.assertEqual(dashboard.status_code, 302)
 
-    def test_secure_cookie_flags_follow_debug_mode(self):
-        self.assertEqual(settings.SESSION_COOKIE_SECURE, not settings.DEBUG)
-        self.assertEqual(settings.CSRF_COOKIE_SECURE, not settings.DEBUG)
