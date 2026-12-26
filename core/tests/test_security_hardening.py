@@ -34,6 +34,59 @@ class UnsubscribeCsrfTests(TestCase):
         self.assertTrue(self.user.email_notifications_enabled)
 
 
+class OneClickUnsubscribeTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="one-click-user",
+            email="one-click@example.com",
+            password="One-click-strong-password-123!",
+        )
+        self.token = signing.dumps(
+            {"uid": self.user.pk},
+            salt="bidpulse.email.unsubscribe",
+        )
+        self.url = reverse("unsubscribe_one_click", kwargs={"token": self.token})
+
+    def test_rfc8058_post_unsubscribes_without_browser_csrf(self):
+        browser = Client(enforce_csrf_checks=True)
+        response = browser.post(
+            self.url,
+            data={"List-Unsubscribe": "One-Click"},
+            content_type="application/x-www-form-urlencoded",
+        )
+        self.assertEqual(response.status_code, 204)
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.email_notifications_enabled)
+
+    def test_one_click_endpoint_rejects_wrong_body(self):
+        browser = Client(enforce_csrf_checks=True)
+        response = browser.post(
+            self.url,
+            data={"confirm": "yes"},
+            content_type="application/x-www-form-urlencoded",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.email_notifications_enabled)
+
+    def test_one_click_endpoint_rejects_invalid_token(self):
+        browser = Client(enforce_csrf_checks=True)
+        response = browser.post(
+            reverse("unsubscribe_one_click", kwargs={"token": "invalid"}),
+            data={"List-Unsubscribe": "One-Click"},
+            content_type="application/x-www-form-urlencoded",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.email_notifications_enabled)
+
+    def test_one_click_endpoint_is_post_only(self):
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 405)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.email_notifications_enabled)
+
+
 class SecurityHardeningTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(
