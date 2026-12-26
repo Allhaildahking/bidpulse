@@ -114,7 +114,7 @@ elif os.environ.get("RESEND_API_KEY"):
     DEFAULT_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "")
 elif DEBUG:
     EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
-    DEFAULT_FROM_EMAIL = "BidPulse <noreply@localhost>"
+    DEFAULT_FROM_EMAIL = "Brassfern <noreply@localhost>"
 else:
     EMAIL_BACKEND = "core.email_backend.ResendEmailBackend"
     DEFAULT_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "")
