@@ -32,9 +32,10 @@ Audit baseline: 2026-12-26. Scope: the complete tracked Django application, temp
 - 105 Django tests passed.
 - Django system checks and migration checks passed.
 - `pip-audit`: no known vulnerabilities found.
+- TruffleHog v3.101.0 scanned 363 commits across all refs fetched from GitHub (including the archived deployment branch and feature/security branches), with `verified,unknown` results and live verification enabled. The scan exited successfully with zero findings.
 - Render deployment for commit `bfacfc07cbf86082707a0a842b377ba5ca833679` reached `live`.
 - Post-deploy Render health checks returned HTTP 200; no application error logs or 5xx request logs were present in the inspected post-deploy window.
 
 ## Remaining verification boundaries
 
-This audit does not prove that secrets were never committed in earlier Git history, that external provider secrets have been rotated, or that Render/GitHub account settings (secret scanning, database network rules, secret values, and branch protection) are correct. GitHub `main` branch protection remains disabled and should be enabled. No live customer records, email configuration, DNS, or provider secrets were changed.
+The TruffleHog scan covered all commits reachable from the branches and tags fetched from GitHub. It cannot inspect unreachable/deleted Git objects no longer exposed by repository refs, or prove that external provider logs never received credentials. External provider secret rotation and Render/GitHub account settings (database network rules, secret values, and branch protection) still require separate verification. GitHub `main` branch protection remains disabled and should be enabled. No live customer records, email configuration, DNS, or provider secrets were changed.
