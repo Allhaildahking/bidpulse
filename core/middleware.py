@@ -56,47 +56,79 @@ def _bucket_keys(request, endpoint):
     return [_digest(f"{endpoint}:{scope}", value) for scope, value in keys]
 
 
+def _locked_bucket(key_hash, now):
+    RateLimitBucket.objects.get_or_create(
+        key_hash=key_hash,
+        defaults={"window_started_at": now, "attempts": 0},
+    )
+    return RateLimitBucket.objects.select_for_update().get(key_hash=key_hash)
+
+
+def _check_bucket(bucket, now, window, maximum):
+    """Return retry seconds, resetting an expired fixed window in place."""
+    window_end = bucket.window_started_at + window
+    if now >= window_end:
+        bucket.window_started_at = now
+        bucket.attempts = 0
+        bucket.blocked_until = None
+        window_end = now + window
+
+    if bucket.blocked_until and bucket.blocked_until > now:
+        return math.ceil((bucket.blocked_until - now).total_seconds())
+    if bucket.attempts >= maximum:
+        bucket.blocked_until = window_end
+        return max(1, math.ceil((window_end - now).total_seconds()))
+    return 0
+
+
+def _save_bucket(bucket):
+    bucket.save(
+        update_fields=[
+            "window_started_at", "attempts", "blocked_until", "updated_at"
+        ]
+    )
+
+
 def _consume_buckets(key_hashes, policy):
     now = timezone.now()
     window = timedelta(seconds=int(policy["window_seconds"]))
     maximum = int(policy["max_attempts"])
-    retry_after = 0
+    ordered_keys = list(key_hashes)
+    if not ordered_keys:
+        return 0
 
+    # Always check the IP bucket before creating identity/token buckets. Once
+    # an IP is blocked, random tokens cannot create unbounded rows in PostgreSQL.
     with transaction.atomic():
-        locked = []
-        for key_hash in sorted(set(key_hashes)):
-            RateLimitBucket.objects.get_or_create(
-                key_hash=key_hash,
-                defaults={"window_started_at": now, "attempts": 0},
-            )
-            locked.append(
-                RateLimitBucket.objects.select_for_update().get(key_hash=key_hash)
-            )
-
-        for bucket in locked:
-            window_end = bucket.window_started_at + window
-            if now >= window_end:
-                bucket.window_started_at = now
-                bucket.attempts = 0
-                bucket.blocked_until = None
-                window_end = now + window
-
-            if bucket.blocked_until and bucket.blocked_until > now:
-                retry_after = max(retry_after, math.ceil((bucket.blocked_until - now).total_seconds()))
-            elif bucket.attempts >= maximum:
-                bucket.blocked_until = window_end
-                retry_after = max(retry_after, math.ceil((window_end - now).total_seconds()))
-
+        ip_bucket = _locked_bucket(ordered_keys[0], now)
+        retry_after = _check_bucket(ip_bucket, now, window, maximum)
         if retry_after:
-            for bucket in locked:
-                if bucket.blocked_until and bucket.blocked_until <= now:
-                    bucket.blocked_until = None
-                bucket.save(update_fields=["window_started_at", "attempts", "blocked_until", "updated_at"])
+            _save_bucket(ip_bucket)
             return retry_after
 
-        for bucket in locked:
+        secondary_buckets = [
+            _locked_bucket(key_hash, now)
+            for key_hash in sorted(set(ordered_keys[1:]))
+        ]
+        secondary_retry = 0
+        for bucket in secondary_buckets:
+            secondary_retry = max(
+                secondary_retry, _check_bucket(bucket, now, window, maximum)
+            )
+
+        # Count the request against the IP even when its account/token bucket
+        # is already blocked, but do not create any further secondary buckets.
+        ip_bucket.attempts += 1
+        _save_bucket(ip_bucket)
+
+        if secondary_retry:
+            for bucket in secondary_buckets:
+                _save_bucket(bucket)
+            return secondary_retry
+
+        for bucket in secondary_buckets:
             bucket.attempts += 1
-            bucket.save(update_fields=["window_started_at", "attempts", "blocked_until", "updated_at"])
+            _save_bucket(bucket)
 
     return 0
 
