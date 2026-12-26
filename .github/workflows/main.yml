@@ -3,8 +3,12 @@ name: Test SAM.gov API
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test-sam-api:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Test SAM.gov filtering and pagination

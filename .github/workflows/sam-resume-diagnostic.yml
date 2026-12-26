@@ -12,25 +12,28 @@ concurrency:
 
 jobs:
   resume-diagnostic:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       DJANGO_DEBUG: "true"
-      DJANGO_SECRET_KEY: "isolated-diagnostic-only-key"
       DATABASE_URL: "sqlite:////tmp/bidpulse-resume-diagnostic.sqlite3"
       SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
       DATABASE_SSL_REQUIRE: "false"
     steps:
-      - name: Check out feature branch code
+      - name: Check out trusted main-branch code
         uses: actions/checkout@v4
         with:
-          ref: feat/django-foundation
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
+
+      - name: Generate an ephemeral Django signing key
+        run: echo "DJANGO_SECRET_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: pip install -r requirements.txt

@@ -12,8 +12,7 @@ from django.db import connection
 from django.core.exceptions import ValidationError
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
-from django.views.decorators.http import require_POST
-from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST, require_http_methods
 
 from core.backfill import queue_profile_backfill
 from core.forms import AccountSettingsForm, ClientProfileForm, ProfileFilterForm, SignUpForm
@@ -195,8 +194,7 @@ def account_delete(request):
     return redirect("signup")
 
 
-
-@csrf_exempt
+@require_http_methods(["GET", "POST"])
 def unsubscribe(request, token):
     try:
         payload = signing.loads(
@@ -216,7 +214,6 @@ def unsubscribe(request, token):
     return render(request, "core/unsubscribe_confirm.html", {"token": token})
 
 
-
 @login_required
 @require_POST
 def resend_verification(request):
@@ -231,8 +228,6 @@ def resend_verification(request):
     else:
         messages.success(request, "Verification email sent. Check your inbox.")
     return redirect("account_settings")
-
-
 
 
 def healthz(request):

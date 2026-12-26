@@ -1,12 +1,9 @@
 name: Brassfern scheduled ingestion and alerts
 
 on:
-  # Run a bounded catch-up after workflow updates on main; keep feature-branch
-  # pushes diagnostic-only.
   push:
     branches:
       - main
-      - feat/django-foundation
     paths:
       - .github/workflows/bidpulse-cycle.yml
   schedule:
@@ -28,6 +25,7 @@ concurrency:
 
 jobs:
   cycle:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 7
     env:
@@ -43,8 +41,10 @@ jobs:
       BIDPULSE_BASE_URL: "https://bidpulse-web.onrender.com"
       DIAGNOSTIC_RUN: ${{ inputs.diagnostic }}
     steps:
-      - name: Check out repository
+      - name: Check out trusted main-branch code
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -61,25 +61,17 @@ jobs:
           test -n "$DATABASE_URL"
           test -n "$SAM_API_KEY"
 
-      - name: Verify Sendliberty secrets are present on the deployment branch
-        if: github.ref_name == 'feat/django-foundation'
-        run: |
-          test -n "$SL_API_KEY"
-          test -n "$SL_FROM"
-          echo "Sendliberty credentials are present; values were not printed."
-
       - name: Apply database migrations
         run: python manage.py migrate --noinput
 
       - name: Prune expired authentication rate-limit buckets
-        if: github.ref_name == 'main'
         run: python manage.py prune_rate_limit_buckets --retention-hours 48
 
       - name: Run bounded Brassfern cycle
         timeout-minutes: 5
         shell: bash
         run: |
-          if [[ "$GITHUB_REF_NAME" == "feat/django-foundation" || "$DIAGNOSTIC_RUN" == "true" ]]; then
+          if [[ "$DIAGNOSTIC_RUN" == "true" ]]; then
             echo "Controlled diagnostic: one 10-record page; backfills and email delivery disabled."
             python manage.py bidpulse_cycle --page-size 10 --max-pages 1 --max-seconds 180 --skip-backfills --skip-alerts
           else

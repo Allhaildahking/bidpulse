@@ -13,23 +13,28 @@ permissions:
 
 jobs:
   send-test-email:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:
       DJANGO_DEBUG: "true"
-      DJANGO_SECRET_KEY: local-only-brassfern-email-smoke-test-key
       SL_API_KEY: ${{ secrets.SL_API_KEY }}
       SL_FROM: ${{ secrets.SL_FROM }}
       BRASSFERN_TEST_RECIPIENT: ${{ inputs.recipient }}
     steps:
-      - name: Check out repository
+      - name: Check out trusted main-branch code
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
+
+      - name: Generate an ephemeral Django signing key
+        run: echo "DJANGO_SECRET_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: pip install -r requirements.txt
