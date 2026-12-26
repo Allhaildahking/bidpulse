@@ -40,6 +40,10 @@ class CustomerApplicationTests(TestCase):
         self.assertTrue(user.subscriptions.filter(plan=Subscription.Plan.STARTER).exists())
         self.assertEqual(user.client_profiles.count(), 1)
         self.assertTrue(ProfileBackfillRun.objects.filter(profile__user=user).exists())
+        self.assertIsNone(user.email_verified_at)
+        self.assertTrue(self.client.session.get("_auth_user_id"))
+        dashboard = self.client.get(reverse("dashboard"))
+        self.assertContains(dashboard, "Email verification required")
 
     def test_dashboard_requires_authentication(self):
         response = self.client.get(reverse("dashboard"))
@@ -128,7 +132,7 @@ class ProfileBackfillTests(TestCase):
         token = signing.dumps(
             {"uid": user.pk, "email": user.email.casefold()}, salt="bidpulse.email.verify"
         )
-        response = self.client.get(reverse("verify_email", kwargs={"token": token}))
+        response = self.client.post(reverse("verify_email", kwargs={"token": token}))
         self.assertEqual(response.status_code, 200)
         user.refresh_from_db()
         self.assertIsNotNone(user.email_verified_at)
