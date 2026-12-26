@@ -325,7 +325,7 @@ def _email_content(alert):
         if more_count else ""
     )
     html_body = (
-        "<div style=\\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">"
+        "<div style=\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">"
         "<h2>Brassfern</h2><p>" + html.escape(heading) + "</p><h3>" +
         html.escape(alert.profile.name) + "</h3><ul>" + "".join(rows) +
         "</ul>" + more_html +
