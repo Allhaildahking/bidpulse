@@ -1,4 +1,4 @@
-name: BidPulse scheduled ingestion and alerts
+name: Brassfern scheduled ingestion and alerts
 
 on:
   # Run a bounded catch-up after workflow updates on main; keep feature-branch
@@ -61,10 +61,17 @@ jobs:
           test -n "$DATABASE_URL"
           test -n "$SAM_API_KEY"
 
+      - name: Verify Sendliberty secrets are present on the deployment branch
+        if: github.ref_name == 'feat/django-foundation'
+        run: |
+          test -n "$SL_API_KEY"
+          test -n "$SL_FROM"
+          echo "Sendliberty credentials are present; values were not printed."
+
       - name: Apply database migrations
         run: python manage.py migrate --noinput
 
-      - name: Run bounded BidPulse cycle
+      - name: Run bounded Brassfern cycle
         timeout-minutes: 5
         shell: bash
         run: |
