@@ -154,7 +154,11 @@ def _unsubscribe_headers(user):
 
 
 def _email_content(alert):
-    items = list(alert.items.select_related("match__notice").order_by("match__matched_at"))
+    items = list(
+        alert.items.filter(match__status=Match.Status.ACTIVE)
+        .select_related("match__notice")
+        .order_by("match__matched_at")
+    )
     if not items:
         raise AlertDeliveryError("Alert has no items.")
     urgent = alert.kind == Alert.Kind.URGENT
@@ -309,10 +313,35 @@ def deliver_pending_alerts(*, limit=50, sender=None, now=None):
     )
     for alert_id in alert_ids:
         with transaction.atomic():
-            alert = Alert.objects.select_for_update().get(pk=alert_id)
+            alert = Alert.objects.select_for_update().select_related("profile__user").get(pk=alert_id)
             if alert.status not in {Alert.Status.PENDING, Alert.Status.FAILED} or alert.attempt_count >= MAX_ATTEMPTS:
                 counts["skipped"] += 1
                 continue
+
+            profile = alert.profile
+            user = profile.user
+            current_recipient = _recipient(profile)
+            if (
+                not profile.is_active
+                or profile.archived_at is not None
+                or not user.email_notifications_enabled
+                or not user.email_verified_at
+                or not current_recipient
+                or current_recipient.casefold() != alert.recipient_email.casefold()
+            ):
+                alert.status = Alert.Status.CANCELLED
+                alert.last_error = "Delivery cancelled because the profile or verified email is no longer eligible."
+                alert.save(update_fields=["status", "last_error", "updated_at"])
+                counts["skipped"] += 1
+                continue
+
+            if not alert.items.filter(match__status=Match.Status.ACTIVE).exists():
+                alert.status = Alert.Status.CANCELLED
+                alert.last_error = "Delivery cancelled because no active matches remain."
+                alert.save(update_fields=["status", "last_error", "updated_at"])
+                counts["skipped"] += 1
+                continue
+
             alert.status = Alert.Status.SENDING
             alert.attempt_count += 1
             alert.last_error = ""
