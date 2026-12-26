@@ -1,4 +1,4 @@
-"""Minimal Django email backend using the Resend API."""
+"""Django email backends for Resend and Sendliberty."""
 import json
 import os
 import time
