@@ -51,7 +51,7 @@ class OneClickUnsubscribeTests(TestCase):
         browser = Client(enforce_csrf_checks=True)
         response = browser.post(
             self.url,
-            data={"List-Unsubscribe": "One-Click"},
+            data="List-Unsubscribe=One-Click",
             content_type="application/x-www-form-urlencoded",
         )
         self.assertEqual(response.status_code, 204)
@@ -62,7 +62,7 @@ class OneClickUnsubscribeTests(TestCase):
         browser = Client(enforce_csrf_checks=True)
         response = browser.post(
             self.url,
-            data={"confirm": "yes"},
+            data="confirm=yes",
             content_type="application/x-www-form-urlencoded",
         )
         self.assertEqual(response.status_code, 400)
@@ -73,7 +73,7 @@ class OneClickUnsubscribeTests(TestCase):
         browser = Client(enforce_csrf_checks=True)
         response = browser.post(
             reverse("unsubscribe_one_click", kwargs={"token": "invalid"}),
-            data={"List-Unsubscribe": "One-Click"},
+            data="List-Unsubscribe=One-Click",
             content_type="application/x-www-form-urlencoded",
         )
         self.assertEqual(response.status_code, 400)
