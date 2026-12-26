@@ -1,12 +1,6 @@
-name: BidPulse isolated SAM.gov resume diagnostic
+name: Brassfern isolated SAM.gov resume diagnostic
 
 on:
-  push:
-    branches:
-      - main
-      - feat/django-foundation
-    paths:
-      - .github/workflows/sam-resume-diagnostic.yml
   workflow_dispatch:
 
 permissions:

@@ -1,4 +1,4 @@
-name: BidPulse profile backfill (manual)
+name: Brassfern profile backfill (manual)
 
 on:
   workflow_dispatch:

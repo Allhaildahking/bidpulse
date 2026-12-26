@@ -10,7 +10,7 @@ from core.sam_gov import FEED_KEY, SamGovError, ingest_opportunities
 
 
 class Command(BaseCommand):
-    help = "Run a bounded BidPulse cycle with optional ingestion-only diagnostics."
+    help = "Run a bounded Brassfern cycle with optional ingestion-only diagnostics."
 
     def add_arguments(self, parser):
         parser.add_argument("--force-poll", action="store_true")

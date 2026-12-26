@@ -38,7 +38,7 @@ This is an active release, not a claim that every operational feature is complet
 - DJANGO_DEBUG: set to true only for local development.
 - DJANGO_ALLOWED_HOSTS: comma-separated hostnames.
 - DATABASE_URL: PostgreSQL connection URL. SQLite is used only when DJANGO_DEBUG=true.
-- BIDPULSE_BASE_URL: existing environment-variable name for the public HTTPS origin used in verification and unsubscribe links.
+- BRASSFERN_BASE_URL: preferred public HTTPS origin used in verification and unsubscribe links. BIDPULSE_BASE_URL remains supported as a compatibility fallback.
 - SAM_API_KEY: SAM.gov API key. Keep it server-side.
 - SL_API_KEY and SL_FROM: Sendliberty API key and connected sender address.
 - Alternatively, RESEND_API_KEY and RESEND_FROM_EMAIL configure the Resend backend.
