@@ -135,4 +135,5 @@ BRASSFERN_RATE_LIMITS = {
     "password_reset_confirm": {"window_seconds": 15 * 60, "max_attempts": 10},
     "verify_email": {"window_seconds": 60 * 60, "max_attempts": 20},
     "resend_verification": {"window_seconds": 60 * 60, "max_attempts": 5},
+    "account_delete": {"window_seconds": 15 * 60, "max_attempts": 5},
 }
