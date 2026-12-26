@@ -38,7 +38,9 @@ class AlertPipelineTests(TestCase):
         self.assertEqual(alert.idempotency_key, f"digest:{self.profile.id}:2026-12-23")
         self.assertEqual(alert.items.count(), 1)
 
-    def test_pro_gets_urgent_alert_instead_of_digest(self):
+    def test_pro_gets_urgent_alert_within_48_hours(self):
+        self.notice.response_deadline = self.now + timedelta(hours=47)
+        self.notice.save(update_fields=["response_deadline"])
         Subscription.objects.create(
             user=self.user, plan=Subscription.Plan.PRO, status=Subscription.Status.ACTIVE
         )
@@ -97,12 +99,16 @@ class AlertPipelineTests(TestCase):
         )
 
         queue_profile_alerts(now=self.now + timedelta(days=1))
-        self.assertEqual(Alert.objects.count(), 1)
+        self.assertEqual(Alert.objects.count(), 2)
         first.refresh_from_db()
-        self.assertEqual(first.items.count(), 2)
-        self.assertTrue(first.items.filter(match=later_match).exists())
+        self.assertEqual(first.items.count(), 1)
+        next_digest = Alert.objects.exclude(pk=first.pk).get()
+        self.assertEqual(next_digest.kind, Alert.Kind.DIGEST)
+        self.assertEqual(list(next_digest.items.values_list("match_id", flat=True)), [later_match.pk])
 
     def test_pro_urgent_alerts_catch_up_after_a_delivery_gap(self):
+        self.notice.response_deadline = self.now + timedelta(hours=47)
+        self.notice.save(update_fields=["response_deadline"])
         Subscription.objects.create(
             user=self.user, plan=Subscription.Plan.PRO, status=Subscription.Status.ACTIVE
         )
@@ -117,6 +123,7 @@ class AlertPipelineTests(TestCase):
             title="Managed IT services",
             notice_type="Solicitation",
             ui_link="https://sam.gov/opp/example-4/view",
+            response_deadline=self.now + timedelta(days=1, hours=47),
         )
         later_match = Match.objects.create(
             profile=self.profile,
@@ -132,6 +139,8 @@ class AlertPipelineTests(TestCase):
         self.assertEqual(second.items.get().match_id, later_match.pk)
 
     def test_reactivated_pro_match_gets_a_new_urgent_alert(self):
+        self.notice.response_deadline = self.now + timedelta(hours=47)
+        self.notice.save(update_fields=["response_deadline"])
         Subscription.objects.create(
             user=self.user, plan=Subscription.Plan.PRO, status=Subscription.Status.ACTIVE
         )
@@ -144,6 +153,8 @@ class AlertPipelineTests(TestCase):
         self.match.status = Match.Status.NO_LONGER_MATCHES
         self.match.save(update_fields=["status", "updated_at"])
         reactivated_at = self.now + timedelta(days=2)
+        self.notice.response_deadline = reactivated_at + timedelta(hours=47)
+        self.notice.save(update_fields=["response_deadline"])
         evaluate_and_sync_match(self.profile, self.notice, now=reactivated_at)
         self.match.refresh_from_db()
         self.assertEqual(self.match.matched_at, reactivated_at)
@@ -355,3 +366,153 @@ class AlertPipelineTests(TestCase):
         self.assertEqual(result["failed"], 1)
         self.assertNotIn("do-not-store-this-secret", alert.last_error)
         self.assertIn("RuntimeError", alert.last_error)
+
+
+    def test_pro_urgent_window_includes_47_hours_but_excludes_49_hours(self):
+        Subscription.objects.create(
+            user=self.user, plan=Subscription.Plan.PRO, status=Subscription.Status.ACTIVE
+        )
+        self.notice.response_deadline = self.now + timedelta(hours=47)
+        self.notice.save(update_fields=["response_deadline"])
+        later_notice = Notice.objects.create(
+            sam_notice_id="ALERT-47-49", title="Later deadline",
+            notice_type="Solicitation", response_deadline=self.now + timedelta(hours=49),
+        )
+        later_match = Match.objects.create(
+            profile=self.profile, notice=later_notice, status=Match.Status.ACTIVE,
+            matched_at=self.now, last_evaluated_at=self.now,
+        )
+
+        queue_profile_alerts(now=self.now)
+
+        urgent = Alert.objects.get(kind=Alert.Kind.URGENT)
+        digest = Alert.objects.get(kind=Alert.Kind.DIGEST)
+        self.assertEqual(urgent.items.get().match_id, self.match.pk)
+        self.assertEqual(list(digest.items.values_list("match_id", flat=True)), [later_match.pk])
+
+    def test_starter_never_gets_urgent_even_with_47_hour_deadline(self):
+        self.notice.response_deadline = self.now + timedelta(hours=47)
+        self.notice.save(update_fields=["response_deadline"])
+
+        queue_profile_alerts(now=self.now)
+
+        self.assertFalse(Alert.objects.filter(kind=Alert.Kind.URGENT).exists())
+        self.assertEqual(Alert.objects.get(kind=Alert.Kind.DIGEST).items.count(), 1)
+
+    def test_thirty_nonurgent_matches_create_one_digest_and_cover_all_items(self):
+        for index in range(2, 31):
+            notice = Notice.objects.create(
+                sam_notice_id=f"ALERT-BULK-{index}",
+                title=f"Bulk opportunity {index}",
+                notice_type="Solicitation",
+            )
+            Match.objects.create(
+                profile=self.profile, notice=notice, status=Match.Status.ACTIVE,
+                matched_at=self.now - timedelta(days=2), last_evaluated_at=self.now,
+            )
+
+        result = queue_profile_alerts(now=self.now)
+
+        self.assertEqual(result["alerts_created"], 1)
+        self.assertEqual(Alert.objects.count(), 1)
+        digest = Alert.objects.get(kind=Alert.Kind.DIGEST)
+        self.assertEqual(digest.items.count(), 30)
+        _, html_body, text_body = _email_content(digest)
+        self.assertEqual(html_body.count("<li>"), 25)
+        self.assertIn("5 more opportunities", html_body)
+        self.assertIn("5 more opportunities", text_body)
+
+    def test_match_older_than_24_hours_is_still_included(self):
+        self.match.matched_at = self.now - timedelta(days=3)
+        self.match.save(update_fields=["matched_at"])
+
+        queue_profile_alerts(now=self.now)
+
+        digest = Alert.objects.get(kind=Alert.Kind.DIGEST)
+        self.assertTrue(digest.items.filter(match=self.match).exists())
+
+    def test_urgent_sent_first_is_not_repeated_in_next_digest(self):
+        Subscription.objects.create(
+            user=self.user, plan=Subscription.Plan.PRO, status=Subscription.Status.ACTIVE
+        )
+        self.notice.response_deadline = self.now + timedelta(hours=47)
+        self.notice.save(update_fields=["response_deadline"])
+        queue_profile_alerts(now=self.now)
+        urgent = Alert.objects.get(kind=Alert.Kind.URGENT)
+        result = deliver_pending_alerts(now=self.now, sender=lambda alert: None)
+        self.assertEqual(result["sent"], 1)
+
+        queue_profile_alerts(now=self.now + timedelta(days=1))
+
+        self.assertEqual(Alert.objects.filter(kind=Alert.Kind.URGENT).count(), 1)
+        self.assertFalse(Alert.objects.filter(kind=Alert.Kind.DIGEST).exists())
+        urgent.refresh_from_db()
+        self.assertEqual(urgent.status, Alert.Status.SENT)
+
+    def test_digest_sent_first_does_not_block_later_urgent_alert(self):
+        Subscription.objects.create(
+            user=self.user, plan=Subscription.Plan.PRO, status=Subscription.Status.ACTIVE
+        )
+        self.notice.response_deadline = self.now + timedelta(days=3)
+        self.notice.save(update_fields=["response_deadline"])
+        queue_profile_alerts(now=self.now)
+        digest = Alert.objects.get(kind=Alert.Kind.DIGEST)
+        deliver_pending_alerts(now=self.now, sender=lambda alert: None)
+        digest.refresh_from_db()
+        self.assertEqual(digest.status, Alert.Status.SENT)
+
+        later = self.now + timedelta(hours=1)
+        self.notice.response_deadline = later + timedelta(hours=47)
+        self.notice.save(update_fields=["response_deadline"])
+        queue_profile_alerts(now=later)
+
+        urgent = Alert.objects.get(kind=Alert.Kind.URGENT)
+        self.assertEqual(urgent.items.get().match_id, self.match.pk)
+
+    def test_queued_urgent_is_cancelled_when_deadline_moves_outside_48_hours(self):
+        Subscription.objects.create(
+            user=self.user, plan=Subscription.Plan.PRO, status=Subscription.Status.ACTIVE
+        )
+        self.notice.response_deadline = self.now + timedelta(hours=47)
+        self.notice.save(update_fields=["response_deadline"])
+        queue_profile_alerts(now=self.now)
+        urgent = Alert.objects.get(kind=Alert.Kind.URGENT)
+
+        self.notice.response_deadline = self.now + timedelta(hours=49)
+        self.notice.save(update_fields=["response_deadline"])
+        queue_profile_alerts(now=self.now)
+
+        urgent.refresh_from_db()
+        self.assertEqual(urgent.status, Alert.Status.CANCELLED)
+
+    def test_retry_after_delivery_failure_sends_same_alert(self):
+        queue_profile_alerts(now=self.now)
+        alert = Alert.objects.get(kind=Alert.Kind.DIGEST)
+
+        def fail(_):
+            raise RuntimeError("temporary provider outage")
+
+        first = deliver_pending_alerts(now=self.now, sender=fail)
+        alert.refresh_from_db()
+        self.assertEqual(first["failed"], 1)
+        self.assertEqual(alert.status, Alert.Status.FAILED)
+        self.assertEqual(alert.attempt_count, 1)
+
+        second = deliver_pending_alerts(now=self.now, sender=lambda item: None)
+        alert.refresh_from_db()
+        self.assertEqual(second["sent"], 1)
+        self.assertEqual(alert.status, Alert.Status.SENT)
+        self.assertEqual(alert.attempt_count, 2)
+
+    def test_exhausted_failed_digest_is_not_treated_as_sent(self):
+        queue_profile_alerts(now=self.now)
+        first = Alert.objects.get(kind=Alert.Kind.DIGEST)
+        first.status = Alert.Status.FAILED
+        first.attempt_count = 5
+        first.save(update_fields=["status", "attempt_count", "updated_at"])
+
+        queue_profile_alerts(now=self.now + timedelta(days=1))
+
+        next_digest = Alert.objects.exclude(pk=first.pk).get()
+        self.assertEqual(next_digest.kind, Alert.Kind.DIGEST)
+        self.assertTrue(next_digest.items.filter(match=self.match).exists())
