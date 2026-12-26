@@ -2,7 +2,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.core import signing
-from django.test import TestCase
+from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
@@ -37,6 +37,15 @@ class EmailVerificationSecurityTests(TestCase):
         self.assertContains(response, "You're verified")
         self.user.refresh_from_db()
         self.assertIsNotNone(self.user.email_verified_at)
+
+    def test_confirmation_requires_csrf_token(self):
+        browser = Client(enforce_csrf_checks=True)
+        response = browser.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        rejected = browser.post(self.url)
+        self.assertEqual(rejected.status_code, 403)
+        self.user.refresh_from_db()
+        self.assertIsNone(self.user.email_verified_at)
 
     def test_token_is_invalid_after_email_address_changes(self):
         self.user.email = "new-address@example.com"
