@@ -37,11 +37,12 @@ class PasswordRecoveryTests(TestCase):
             "password_reset_confirm", kwargs={"uidb64": uidb64, "token": token}
         )
 
-        response = self.client.get(confirm_url)
+        response = self.client.get(confirm_url, follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Choose a new password")
+        confirm_path = response.request["PATH_INFO"]
         response = self.client.post(
-            confirm_url,
+            confirm_path,
             {
                 "new_password1": "Replacement-strong-password-456!",
                 "new_password2": "Replacement-strong-password-456!",
@@ -68,14 +69,16 @@ class PasswordRecoveryTests(TestCase):
         confirm_url = reverse(
             "password_reset_confirm", kwargs={"uidb64": uidb64, "token": token}
         )
+        response = self.client.get(confirm_url, follow=True)
+        confirm_path = response.request["PATH_INFO"]
         self.client.post(
-            confirm_url,
+            confirm_path,
             {
                 "new_password1": "Replacement-strong-password-456!",
                 "new_password2": "Replacement-strong-password-456!",
             },
         )
-        response = self.client.get(confirm_url)
+        response = self.client_class().get(confirm_url, follow=True)
         self.assertContains(response, "invalid or expired")
 
     def test_password_reset_invalidates_other_authenticated_sessions(self):
@@ -93,10 +96,13 @@ class PasswordRecoveryTests(TestCase):
         self.client.post(reverse("password_reset"), {"email": self.user.email})
         match = re.search(r"/accounts/reset/([^/]+)/([^/]+)/", mail.outbox[0].body)
         uidb64, token = match.groups()
+        confirm_url = reverse(
+            "password_reset_confirm", kwargs={"uidb64": uidb64, "token": token}
+        )
+        response = self.client.get(confirm_url, follow=True)
+        confirm_path = response.request["PATH_INFO"]
         self.client.post(
-            reverse(
-                "password_reset_confirm", kwargs={"uidb64": uidb64, "token": token}
-            ),
+            confirm_path,
             {
                 "new_password1": "Replacement-strong-password-456!",
                 "new_password2": "Replacement-strong-password-456!",
