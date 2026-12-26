@@ -10,6 +10,7 @@ Brassfern applies database-backed fixed-window limits to POST requests for:
 | Password-reset confirmation | 10 | 15 minutes |
 | Email verification confirmation | 20 | 1 hour |
 | Verification resend | 5 | 1 hour |
+| Account deletion password recheck | 5 | 15 minutes |
 
 Counters are stored in PostgreSQL, so limits are shared across web workers and restarts.
 The database stores HMAC-SHA256 keys, not raw IP addresses, email addresses, usernames,
