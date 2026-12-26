@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.core import signing
 from django.test import TestCase
@@ -49,14 +50,16 @@ class EmailVerificationSecurityTests(TestCase):
         self.assertIsNone(self.user.email_verified_at)
 
     def test_expired_token_cannot_verify_address(self):
-        old_token = signing.dumps(
-            {"uid": self.user.pk, "email": self.user.email.casefold()},
-            salt="bidpulse.email.verify",
-        )
-        with self.settings(SECRET_KEY="a-different-secret"):
-            response = self.client.post(
-                reverse("verify_email", kwargs={"token": old_token})
+        old_timestamp = timezone.now().timestamp() - timedelta(hours=25).total_seconds()
+        with patch("django.core.signing.time.time", return_value=old_timestamp):
+            expired_token = signing.dumps(
+                {"uid": self.user.pk, "email": self.user.email.casefold()},
+                salt="bidpulse.email.verify",
             )
+
+        response = self.client.post(
+            reverse("verify_email", kwargs={"token": expired_token})
+        )
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Link invalid or expired")
