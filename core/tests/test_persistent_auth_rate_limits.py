@@ -15,6 +15,7 @@ LIMITS = {
     "password_reset_confirm": {"window_seconds": 900, "max_attempts": 1},
     "verify_email": {"window_seconds": 3600, "max_attempts": 1},
     "resend_verification": {"window_seconds": 3600, "max_attempts": 1},
+    "account_delete": {"window_seconds": 900, "max_attempts": 1},
 }
 
 
@@ -68,6 +69,12 @@ class PersistentAuthRateLimitTests(TestCase):
         resend_url = reverse("resend_verification")
         self.assertEqual(self.client.post(resend_url).status_code, 302)
         self.assertEqual(self.client.post(resend_url).status_code, 429)
+
+        delete_url = reverse("account_delete")
+        self.assertEqual(self.client.post(delete_url, {"password": "wrong"}).status_code, 302)
+        self.assertEqual(
+            self.client.post(delete_url, {"password": "wrong"}).status_code, 429
+        )
 
     def test_blocked_ip_cannot_create_unbounded_random_token_buckets(self):
         first = reverse("verify_email", kwargs={"token": "first-random-token"})
