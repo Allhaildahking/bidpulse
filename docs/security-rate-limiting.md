@@ -23,7 +23,7 @@ otherwise set it to false and use REMOTE_ADDR.
 
 ## Retention
 
-Run this daily as a Render Cron Job (or equivalent scheduler):
+The existing five-minute GitHub Actions production cycle runs the cleanup command after migrations on `main`. If that scheduled workflow is disabled, run the following daily as a Render Cron Job (or equivalent scheduler):
 
 ```sh
 python manage.py prune_rate_limit_buckets --retention-hours 48
