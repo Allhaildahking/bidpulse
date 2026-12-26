@@ -1,4 +1,4 @@
-"""Idempotent alert scheduling and Resend delivery."""
+"""Idempotent alert scheduling and delivery through the configured email provider."""
 import html
 import json
 import os
@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core import signing
+from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
 from django.db.models import Q
 from django.urls import reverse
@@ -119,7 +120,7 @@ def _email_content(alert):
     if not items:
         raise AlertDeliveryError("Alert has no items.")
     urgent = alert.kind == Alert.Kind.URGENT
-    subject = ("New procurement match: " if urgent else "Your BidPulse daily opportunities: ") + alert.profile.name
+    subject = ("New procurement match: " if urgent else "Your Brassfern daily opportunities: ") + alert.profile.name
     rows = []
     text_rows = []
     for item in items:
@@ -144,17 +145,17 @@ def _email_content(alert):
     unsubscribe_url = _unsubscribe_url(alert.profile.user)
     unsubscribe_html = (
         '<p style="color:#667085;font-size:12px"><a href="' +
-        html.escape(unsubscribe_url, quote=True) + '">Unsubscribe from BidPulse alerts</a></p>'
+        html.escape(unsubscribe_url, quote=True) + '">Unsubscribe from Brassfern alerts</a></p>'
         if unsubscribe_url else ""
     )
     html_body = (
         "<div style=\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">"
-        "<h2>BidPulse</h2><p>" + html.escape(heading) + "</p><h3>" +
+        "<h2>Brassfern</h2><p>" + html.escape(heading) + "</p><h3>" +
         html.escape(alert.profile.name) + "</h3><ul>" + "".join(rows) +
         "</ul><p>Review opportunities and deadlines on SAM.gov before submitting.</p>" +
         unsubscribe_html + "</div>"
     )
-    text_body = f"BidPulse\n{heading}\nProfile: {alert.profile.name}\n\n" + "\n\n".join(text_rows)
+    text_body = f"Brassfern\n{heading}\nProfile: {alert.profile.name}\n\n" + "\n\n".join(text_rows)
     if unsubscribe_url:
         text_body += f"\n\nUnsubscribe: {unsubscribe_url}"
     return subject, html_body, text_body
@@ -202,13 +203,60 @@ def send_resend_email(alert, *, api_key=None, from_email=None, opener=urlopen):
     return body["id"]
 
 
-def deliver_pending_alerts(*, limit=50, sender=send_resend_email, now=None):
+
+def send_sendliberty_email(alert):
+    """Deliver one alert through the configured Django Sendliberty backend."""
+    if settings.EMAIL_BACKEND != "core.email_backend.SendlibertyEmailBackend":
+        raise AlertDeliveryError("Sendliberty is not the active email backend.")
+    if not os.environ.get("SL_API_KEY") or not os.environ.get("SL_FROM"):
+        raise AlertDeliveryError("SL_API_KEY and SL_FROM must be configured.")
+    if not settings.DEFAULT_FROM_EMAIL:
+        raise AlertDeliveryError("The Brassfern sender address is not configured.")
+
+    subject, html_body, text_body = _email_content(alert)
+    message = EmailMultiAlternatives(
+        subject=subject,
+        body=text_body,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        to=[alert.recipient_email],
+    )
+    message.attach_alternative(html_body, "text/html")
+    if message.send(fail_silently=False) != 1:
+        raise AlertDeliveryError("The configured email provider did not confirm alert acceptance.")
+    return True
+
+
+def deliver_pending_alerts(*, limit=50, sender=None, now=None):
     """Claim alerts transactionally, send outside the lock, and persist outcomes."""
     now = now or timezone.now()
     if limit < 1:
         raise ValueError("limit must be at least 1.")
     counts = {"sent": 0, "failed": 0, "skipped": 0}
-    if sender is send_resend_email and (not os.environ.get("RESEND_API_KEY") or not os.environ.get("RESEND_FROM_EMAIL")):
+    if sender is None:
+        if settings.EMAIL_BACKEND == "core.email_backend.SendlibertyEmailBackend":
+            sender = send_sendliberty_email
+            provider_ready = bool(os.environ.get("SL_API_KEY") and os.environ.get("SL_FROM"))
+        elif settings.EMAIL_BACKEND == "core.email_backend.ResendEmailBackend":
+            sender = send_resend_email
+            provider_ready = bool(os.environ.get("RESEND_API_KEY") and os.environ.get("RESEND_FROM_EMAIL"))
+        else:
+            sender = None
+            provider_ready = False
+        if not provider_ready:
+            counts["skipped"] = Alert.objects.filter(
+                status__in=[Alert.Status.PENDING, Alert.Status.FAILED], attempt_count__lt=MAX_ATTEMPTS
+            ).count()
+            return counts
+    elif sender is send_resend_email and (
+        not os.environ.get("RESEND_API_KEY") or not os.environ.get("RESEND_FROM_EMAIL")
+    ):
+        counts["skipped"] = Alert.objects.filter(
+            status__in=[Alert.Status.PENDING, Alert.Status.FAILED], attempt_count__lt=MAX_ATTEMPTS
+        ).count()
+        return counts
+    elif sender is send_sendliberty_email and (
+        not os.environ.get("SL_API_KEY") or not os.environ.get("SL_FROM")
+    ):
         counts["skipped"] = Alert.objects.filter(
             status__in=[Alert.Status.PENDING, Alert.Status.FAILED], attempt_count__lt=MAX_ATTEMPTS
         ).count()
