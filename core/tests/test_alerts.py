@@ -160,6 +160,74 @@ class AlertPipelineTests(TestCase):
         queue_profile_alerts(now=self.now)
         self.assertEqual(Alert.objects.count(), 0)
 
+    def test_queued_alert_is_cancelled_after_user_unsubscribes(self):
+        queue_profile_alerts(now=self.now)
+        self.user.email_notifications_enabled = False
+        self.user.save(update_fields=["email_notifications_enabled"])
+        sent = []
+
+        result = deliver_pending_alerts(now=self.now, sender=lambda alert: sent.append(alert.pk))
+
+        alert = Alert.objects.get()
+        self.assertEqual(sent, [])
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(alert.status, Alert.Status.CANCELLED)
+
+    def test_queued_alert_is_cancelled_after_profile_is_archived(self):
+        queue_profile_alerts(now=self.now)
+        self.profile.is_active = False
+        self.profile.archived_at = self.now
+        self.profile.save(update_fields=["is_active", "archived_at", "updated_at"])
+        sent = []
+
+        result = deliver_pending_alerts(now=self.now, sender=lambda alert: sent.append(alert.pk))
+
+        alert = Alert.objects.get()
+        self.assertEqual(sent, [])
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(alert.status, Alert.Status.CANCELLED)
+
+    def test_queued_alert_is_cancelled_when_all_matches_are_withdrawn(self):
+        queue_profile_alerts(now=self.now)
+        self.match.status = Match.Status.WITHDRAWN
+        self.match.save(update_fields=["status", "updated_at"])
+        sent = []
+
+        result = deliver_pending_alerts(now=self.now, sender=lambda alert: sent.append(alert.pk))
+
+        alert = Alert.objects.get()
+        self.assertEqual(sent, [])
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(alert.status, Alert.Status.CANCELLED)
+
+    def test_email_body_omits_withdrawn_matches_when_other_matches_remain(self):
+        queue_profile_alerts(now=self.now)
+        alert = Alert.objects.get()
+        later_notice = Notice.objects.create(
+            sam_notice_id="ALERT-5",
+            title="Active cloud migration opportunity",
+            notice_type="Solicitation",
+            ui_link="https://sam.gov/opp/example-5/view",
+        )
+        later_match = Match.objects.create(
+            profile=self.profile,
+            notice=later_notice,
+            status=Match.Status.ACTIVE,
+            matched_at=self.now + timedelta(minutes=1),
+            last_evaluated_at=self.now + timedelta(minutes=1),
+        )
+        AlertItem.objects.create(alert=alert, match=later_match)
+        self.match.status = Match.Status.WITHDRAWN
+        self.match.save(update_fields=["status", "updated_at"])
+
+        _, html_body, text_body = _email_content(alert)
+
+        self.assertNotIn("IT modernization services", html_body)
+        self.assertNotIn("IT modernization services", text_body)
+        self.assertIn("Active cloud migration opportunity", html_body)
+        self.assertIn("Active cloud migration opportunity", text_body)
+
+
     def test_missing_email_provider_credentials_leave_alert_pending(self):
         queue_profile_alerts(now=self.now)
         with patch.dict("os.environ", {}, clear=True):
