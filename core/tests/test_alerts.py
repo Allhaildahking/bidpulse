@@ -430,6 +430,10 @@ class AlertPipelineTests(TestCase):
 
         digest = Alert.objects.get(kind=Alert.Kind.DIGEST)
         self.assertTrue(digest.items.filter(match=self.match).exists())
+        result = deliver_pending_alerts(now=self.now, sender=lambda alert: None)
+        digest.refresh_from_db()
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(digest.status, Alert.Status.SENT)
 
     def test_urgent_sent_first_is_not_repeated_in_next_digest(self):
         Subscription.objects.create(
