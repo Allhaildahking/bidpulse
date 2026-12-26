@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   send-test-email:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:
@@ -22,8 +23,10 @@ jobs:
       SL_FROM: ${{ secrets.SL_FROM }}
       BRASSFERN_TEST_RECIPIENT: ${{ inputs.recipient }}
     steps:
-      - name: Check out repository
+      - name: Check out trusted main-branch code
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
