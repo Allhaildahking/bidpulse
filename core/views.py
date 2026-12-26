@@ -233,22 +233,6 @@ def resend_verification(request):
     return redirect("account_settings")
 
 
-def verify_email(request, token):
-    try:
-        payload = signing.loads(
-            token, salt="bidpulse.email.verify", max_age=24 * 60 * 60
-        )
-    except (BadSignature, SignatureExpired):
-        return render(request, "core/verify_email.html", {"valid": False})
-    from core.models import User
-    user = User.objects.filter(pk=payload.get("uid")).first()
-    if not user or user.email.casefold() != str(payload.get("email", "")).casefold():
-        return render(request, "core/verify_email.html", {"valid": False})
-    if not user.email_verified_at:
-        user.email_verified_at = timezone.now()
-        user.save(update_fields=["email_verified_at"])
-    return render(request, "core/verify_email.html", {"valid": True})
-
 
 
 def healthz(request):
