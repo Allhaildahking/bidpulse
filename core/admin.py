@@ -18,12 +18,12 @@ from .models import (
 
 
 @admin.register(User)
-class BidPulseUserAdmin(UserAdmin):
+class BrassfernUserAdmin(UserAdmin):
     fieldsets = UserAdmin.fieldsets + (
-        ("BidPulse preferences", {"fields": ("timezone", "notification_email", "email_notifications_enabled")}),
+        ("Brassfern preferences", {"fields": ("timezone", "notification_email", "email_notifications_enabled")}),
     )
     add_fieldsets = UserAdmin.add_fieldsets + (
-        ("BidPulse preferences", {"fields": ("timezone", "notification_email", "email_notifications_enabled")}),
+        ("Brassfern preferences", {"fields": ("timezone", "notification_email", "email_notifications_enabled")}),
     )
 
 
