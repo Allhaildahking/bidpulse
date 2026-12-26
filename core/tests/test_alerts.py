@@ -568,3 +568,24 @@ class AlertPipelineTests(TestCase):
         queue_profile_alerts(now=self.now)
 
         self.assertFalse(Alert.objects.exists())
+
+
+    def test_unattempted_digest_keeps_earlier_items_when_new_matches_arrive(self):
+        queue_profile_alerts(now=self.now)
+        digest = Alert.objects.get(kind=Alert.Kind.DIGEST)
+        later_notice = Notice.objects.create(
+            sam_notice_id="ALERT-APPEND", title="Later same-day match",
+            notice_type="Solicitation",
+        )
+        later_match = Match.objects.create(
+            profile=self.profile, notice=later_notice, status=Match.Status.ACTIVE,
+            matched_at=self.now + timedelta(minutes=10),
+            last_evaluated_at=self.now + timedelta(minutes=10),
+        )
+
+        queue_profile_alerts(now=self.now + timedelta(minutes=15))
+
+        digest.refresh_from_db()
+        self.assertEqual(digest.items.count(), 2)
+        self.assertTrue(digest.items.filter(match=self.match).exists())
+        self.assertTrue(digest.items.filter(match=later_match).exists())
