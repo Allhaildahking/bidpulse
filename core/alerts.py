@@ -2,7 +2,7 @@
 import html
 import json
 import os
-from datetime import datetime, time, timedelta
+from datetime import timedelta
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
@@ -43,9 +43,21 @@ def _recipient(profile):
     return destination
 
 
-def _local_day_start(now, tz):
-    local_date = timezone.localtime(now, tz).date()
-    return datetime.combine(local_date, time.min, tzinfo=tz), local_date
+def _matches_since_last_successful_alert(profile, kind, now):
+    """Return active matches not covered by the last successfully sent alert."""
+    last_sent_at = Alert.objects.filter(
+        profile=profile,
+        kind=kind,
+        status=Alert.Status.SENT,
+        sent_at__isnull=False,
+    ).order_by("-sent_at").values_list("sent_at", flat=True).first()
+    window_start = last_sent_at or (now - timedelta(days=1))
+    return Match.objects.filter(
+        profile=profile,
+        status=Match.Status.ACTIVE,
+        matched_at__gt=window_start,
+        matched_at__lte=now,
+    ).select_related("notice").order_by("matched_at", "id")
 
 
 def queue_profile_alerts(now=None):
@@ -63,15 +75,15 @@ def queue_profile_alerts(now=None):
             continue
         counts["profiles_checked"] += 1
         tz = ZoneInfo(profile.user.timezone or "America/New_York")
-        day_start, local_date = _local_day_start(now, tz)
-        matches = Match.objects.filter(
-            profile=profile, status=Match.Status.ACTIVE, matched_at__gte=day_start, matched_at__lte=now
-        ).select_related("notice").order_by("matched_at", "id")
+        local_date = timezone.localtime(now, tz).date()
         plan = _active_plan(profile.user)
 
         if plan in {Subscription.Plan.PRO, Subscription.Plan.AGENCY}:
+            # Recover every active match since the last successful urgent delivery.
+            # Include the activation timestamp so a re-opened match can alert again.
+            matches = _matches_since_last_successful_alert(profile, Alert.Kind.URGENT, now)
             for match in matches:
-                key = f"urgent:{profile.id}:{match.id}"
+                key = f"urgent:{profile.id}:{match.id}:{match.matched_at.isoformat()}"
                 alert, created = Alert.objects.get_or_create(
                     idempotency_key=key,
                     defaults={
@@ -87,18 +99,31 @@ def queue_profile_alerts(now=None):
                     counts["items_added"] += int(item_created)
         else:
             # Starter digest is released at 08:00 in the user's own timezone.
-            if timezone.localtime(now, tz).time() < time(8, 0) or not matches.exists():
+            if timezone.localtime(now, tz).time() < time(8, 0):
                 continue
-            key = f"digest:{profile.id}:{local_date.isoformat()}"
-            alert, created = Alert.objects.get_or_create(
-                idempotency_key=key,
-                defaults={
-                    "profile": profile,
-                    "kind": Alert.Kind.DIGEST,
-                    "recipient_email": recipient,
-                    "scheduled_for": now,
-                },
-            )
+            matches = _matches_since_last_successful_alert(profile, Alert.Kind.DIGEST, now)
+            if not matches.exists():
+                continue
+
+            # Keep retrying one unsent digest instead of creating overlapping daily digests.
+            alert = Alert.objects.filter(
+                profile=profile,
+                kind=Alert.Kind.DIGEST,
+                status__in=[Alert.Status.PENDING, Alert.Status.FAILED],
+                attempt_count__lt=MAX_ATTEMPTS,
+            ).order_by("created_at", "pk").first()
+            created = False
+            if alert is None:
+                key = f"digest:{profile.id}:{local_date.isoformat()}"
+                alert, created = Alert.objects.get_or_create(
+                    idempotency_key=key,
+                    defaults={
+                        "profile": profile,
+                        "kind": Alert.Kind.DIGEST,
+                        "recipient_email": recipient,
+                        "scheduled_for": now,
+                    },
+                )
             counts["alerts_created"] += int(created)
             if alert.status in {Alert.Status.PENDING, Alert.Status.FAILED}:
                 for match in matches:
