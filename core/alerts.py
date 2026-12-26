@@ -231,12 +231,14 @@ def queue_profile_alerts(now=None):
         # Items are immutable once an attempt has started. A retry sends the exact
         # same snapshot; newly discovered matches wait for the next local-day digest.
         if alert.status == Alert.Status.PENDING and alert.attempt_count == 0:
-            desired_ids = {match.id for match in digest_matches}
-            # Remove stale activation snapshots and matches now covered by urgent mail.
-            for existing_item in alert.items.select_related("match"):
+            # Preserve previously queued eligible items, but remove stale activations,
+            # expired notices, and items now covered by a successful/queued urgent mail.
+            for existing_item in alert.items.select_related("match__notice"):
+                existing_match = existing_item.match
                 if (
-                    existing_item.match_id not in desired_ids
-                    or existing_item.created_at < existing_item.match.matched_at
+                    not _match_is_current(existing_match, now)
+                    or existing_item.created_at < existing_match.matched_at
+                    or _has_urgent_delivery_for_activation(existing_match, now)
                 ):
                     existing_item.delete()
             for match in digest_matches:
