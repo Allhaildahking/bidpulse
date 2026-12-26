@@ -7,7 +7,7 @@ on:
     paths:
       - .github/workflows/bidpulse-cycle.yml
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "3-58/5 * * * *"
   workflow_dispatch:
     inputs:
       diagnostic:
