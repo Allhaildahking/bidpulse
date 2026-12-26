@@ -179,6 +179,16 @@ def queue_profile_alerts(now=None):
                         "scheduled_for": now,
                     },
                 )
+                # A cancelled, never-attempted alert may become eligible again if
+                # the deadline moves back inside the window or the plan is restored.
+                if alert.status == Alert.Status.CANCELLED and alert.attempt_count == 0:
+                    alert.status = Alert.Status.PENDING
+                    alert.recipient_email = recipient
+                    alert.scheduled_for = now
+                    alert.last_error = ""
+                    alert.save(update_fields=[
+                        "status", "recipient_email", "scheduled_for", "last_error", "updated_at"
+                    ])
                 counts["alerts_created"] += int(created)
                 # Never mutate the contents after the first delivery attempt.
                 if alert.status == Alert.Status.PENDING and alert.attempt_count == 0:
@@ -311,18 +321,18 @@ def _email_content(alert):
         if more_count else ""
     )
     more_text = (
-        f"\\n\\n{more_count} more opportunities are available on your Brassfern dashboard."
+        f"\n\n{more_count} more opportunities are available on your Brassfern dashboard."
         if more_count else ""
     )
     html_body = (
-        "<div style=\\"font-family:Arial,sans-serif;max-width:640px;margin:auto\\">"
+        "<div style=\\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">"
         "<h2>Brassfern</h2><p>" + html.escape(heading) + "</p><h3>" +
         html.escape(alert.profile.name) + "</h3><ul>" + "".join(rows) +
         "</ul>" + more_html +
         "<p>Review opportunities and deadlines on SAM.gov before submitting.</p>" +
         unsubscribe_html + "</div>"
     )
-    text_body = f"Brassfern\\n{heading}\\nProfile: {alert.profile.name}\\n\\n" + "\\n\\n".join(text_rows) + more_text
+    text_body = f"Brassfern\n{heading}\nProfile: {alert.profile.name}\n\n" + "\n\n".join(text_rows) + more_text
     if unsubscribe_url:
         text_body += f"\n\nUnsubscribe: {unsubscribe_url}"
     return subject, html_body, text_body
