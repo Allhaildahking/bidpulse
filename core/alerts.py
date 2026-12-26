@@ -2,7 +2,7 @@
 import html
 import json
 import os
-from datetime import timedelta
+from datetime import time, timedelta
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
