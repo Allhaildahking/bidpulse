@@ -30,7 +30,7 @@ class SamGovNormalizationTests(TestCase):
     def test_maps_fields_and_preserves_raw_payload(self):
         normalized = normalize_sam_notice(sample_payload())
         self.assertEqual(normalized["notice_type"], "Solicitation")
-        self.assertEqual(normalized["agency_name"], "DEPARTMENT OF DEFENSE")
+        self.assertEqual(normalized["agency_name"], "DEPARTMENT OF DEFENSE.ARMY")
         self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.VALID)
         self.assertEqual(normalized["latest_payload"]["noticeId"], "SAM-1")
 
