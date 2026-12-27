@@ -76,3 +76,13 @@ class MatchingEngineTests(TestCase):
         self.assertEqual(existing.pk, match.pk)
         self.assertEqual(existing.status, Match.Status.NO_LONGER_MATCHES)
         self.assertEqual(Match.objects.count(), 1)
+
+    def test_profile_without_positive_filter_cannot_match(self):
+        result = evaluate_profile_notice(self.profile, self.notice)
+        self.assertFalse(result.matched)
+        self.assertEqual(result.reason, "positive_filter_required")
+
+    def test_agency_filter_matches_a_component_of_sam_parent_path(self):
+        self.notice.agency_name = "GENERAL SERVICES ADMINISTRATION.FEDERAL ACQUISITION SERVICE.GSA/FAS CENTER FOR IT SCHEDULE PROG"
+        self.add_filter(ProfileFilter.FilterType.AGENCY, "Federal Acquisition Service")
+        self.assertTrue(evaluate_profile_notice(self.profile, self.notice).matched)
