@@ -196,6 +196,21 @@ class ProfileBackfillTests(TestCase):
         inactive.refresh_from_db()
         self.assertEqual(inactive.status, Match.Status.WITHDRAWN)
 
+    def test_reactivated_matches_count_toward_the_active_cap(self):
+        withdrawn = Match.objects.create(
+            profile=self.profile, notice=self.notices[0],
+            status=Match.Status.WITHDRAWN,
+        )
+        result = run_profile_backfill(self.run, limit=1, batch_size=3)
+        withdrawn.refresh_from_db()
+        self.assertEqual(withdrawn.status, Match.Status.ACTIVE)
+        self.assertEqual(result.matches_created, 0)
+        self.assertEqual(
+            Match.objects.filter(profile=self.profile, status=Match.Status.ACTIVE).count(),
+            1,
+        )
+        self.assertEqual(result.status, ProfileBackfillRun.Status.SUCCEEDED)
+
     def test_profile_without_positive_filter_is_not_backfilled_into_matches(self):
         self.profile.filters.all().delete()
         run = queue_profile_backfill(self.profile, days=90)
