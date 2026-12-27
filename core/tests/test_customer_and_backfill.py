@@ -6,7 +6,7 @@ from django.utils import timezone
 from django.core import signing
 
 from core.backfill import queue_profile_backfill, run_profile_backfill
-from core.models import ClientProfile, Match, Notice, ProfileBackfillRun, Subscription, User
+from core.models import ClientProfile, Match, Notice, ProfileBackfillRun, ProfileFilter, Subscription, User
 
 
 class CustomerApplicationTests(TestCase):
@@ -87,6 +87,11 @@ class ProfileBackfillTests(TestCase):
             )
             for i in range(3)
         ]
+        ProfileFilter.objects.create(
+            profile=self.profile,
+            filter_type=ProfileFilter.FilterType.INCLUDE_KEYWORD,
+            value="Opportunity",
+        )
         self.run = queue_profile_backfill(self.profile, days=90)
 
     def test_queueing_same_active_window_reuses_existing_run(self):
@@ -151,3 +156,25 @@ class ProfileBackfillTests(TestCase):
         Match.objects.create(profile=profile, notice=notice)
         queue_profile_alerts()
         self.assertFalse(Alert.objects.filter(profile=profile).exists())
+
+    def test_backfill_cap_counts_only_active_matches(self):
+        inactive = Match.objects.create(
+            profile=self.profile, notice=self.notices[0],
+            status=Match.Status.WITHDRAWN,
+        )
+        run = queue_profile_backfill(self.profile, days=90)
+        result = run_profile_backfill(run, limit=1, batch_size=3)
+        self.assertEqual(result.status, ProfileBackfillRun.Status.SUCCEEDED)
+        self.assertEqual(
+            Match.objects.filter(profile=self.profile, status=Match.Status.ACTIVE).count(),
+            1,
+        )
+        inactive.refresh_from_db()
+        self.assertEqual(inactive.status, Match.Status.WITHDRAWN)
+
+    def test_profile_without_positive_filter_is_not_backfilled_into_matches(self):
+        self.profile.filters.all().delete()
+        run = queue_profile_backfill(self.profile, days=90)
+        result = run_profile_backfill(run, batch_size=10)
+        self.assertEqual(result.status, ProfileBackfillRun.Status.SUCCEEDED)
+        self.assertEqual(Match.objects.filter(profile=self.profile, status=Match.Status.ACTIVE).count(), 0)
