@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from core.alerts import process_alerts
@@ -33,6 +33,7 @@ class Command(BaseCommand):
         now = timezone.now()
         state, _ = PollingState.objects.get_or_create(feed_key=FEED_KEY)
         due = options["force_poll"] or state.next_poll_at is None or state.next_poll_at <= now
+        ingestion_error = None
         if due:
             # Resume an existing window before opening a newer one.
             if state.window_posted_from and state.window_posted_to:
@@ -60,9 +61,12 @@ class Command(BaseCommand):
                     f"records={run.records_seen}, created={run.notices_created}, "
                     f"updated={run.notices_updated}."
                 )
-            except (SamGovError, ValueError) as exc:
+            except Exception as exc:
+                # Ingestion and customer delivery are separate responsibilities.
+                # Preserve the failure for a non-zero exit, but still process queued
+                # backfills and alerts during transient SAM.gov/API failures.
+                ingestion_error = exc
                 self.stderr.write(self.style.WARNING(f"Ingestion stopped safely: {exc}"))
-                raise
         else:
             self.stdout.write("SAM.gov poll not due; next poll is scheduled.")
 
@@ -86,3 +90,8 @@ class Command(BaseCommand):
                 f"failed={alerts['delivery']['failed']}, "
                 f"skipped={alerts['delivery']['skipped']}."
             )
+
+        if ingestion_error is not None:
+            raise CommandError(
+                f"Cycle completed backfill/alert processing, but SAM.gov ingestion failed: {ingestion_error}"
+            ) from ingestion_error

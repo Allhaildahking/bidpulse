@@ -2,6 +2,7 @@ from django import forms
 from django.contrib.auth.forms import UserCreationForm
 from django.core.exceptions import ValidationError
 import unicodedata
+from datetime import date
 
 from core.models import ClientProfile, ProfileFilter, User
 
@@ -50,6 +51,19 @@ class ProfileFilterForm(forms.ModelForm):
     def __init__(self, *args, profile=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.profile = profile or getattr(self.instance, "profile", None)
+
+    def clean_value(self):
+        value = " ".join(self.cleaned_data["value"].split())
+        filter_type = self.cleaned_data.get("filter_type")
+        if filter_type in {
+            ProfileFilter.FilterType.DEADLINE_FROM,
+            ProfileFilter.FilterType.DEADLINE_TO,
+        }:
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                raise ValidationError("Deadline filters must use a real date in YYYY-MM-DD format.")
+        return value
 
     def clean(self):
         cleaned = super().clean()

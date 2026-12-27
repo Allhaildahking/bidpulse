@@ -54,14 +54,22 @@ def _retry_after_datetime(value):
 
 
 def _parse_posted_date(value):
-    return parse_date(str(value)[:10]) if value else None
+    if not value:
+        return None
+    try:
+        return parse_date(str(value)[:10])
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _parse_deadline(value):
     if not value:
         return None
     raw = str(value).strip().replace("Z", "+00:00")
-    parsed = parse_datetime(raw)
+    try:
+        parsed = parse_datetime(raw)
+    except (TypeError, ValueError, OverflowError):
+        parsed = None
     if parsed is None:
         for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%Y-%m-%d %H:%M:%S"):
             try:
@@ -263,9 +271,17 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             and state.window_posted_to == posted_to
         )
         if same_window and state.next_offset and state.window_page_size is None:
-            raise SamGovError(
-                "The saved SAM.gov cursor predates page-size tracking; reset this window to page 0 before resuming."
-            )
+            # Legacy offsets counted records, while the current API contract uses
+            # zero-based page indexes. Their meaning cannot be converted safely:
+            # replay this date window from page 0 so no notices are silently skipped.
+            state.next_offset = 0
+            state.window_page_size = limit
+            state.initial_backfill_complete = False
+            state.catchup_required = False
+            state.save(update_fields=[
+                "next_offset", "window_page_size",
+                "initial_backfill_complete", "catchup_required", "updated_at",
+            ])
         if same_window and state.window_page_size is not None and state.window_page_size != limit:
             raise SamGovError(
                 f"This window is saved with page size {state.window_page_size}; "
