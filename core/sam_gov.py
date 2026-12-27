@@ -283,10 +283,17 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
                 "initial_backfill_complete", "catchup_required", "updated_at",
             ])
         if same_window and state.window_page_size is not None and state.window_page_size != limit:
-            raise SamGovError(
-                f"This window is saved with page size {state.window_page_size}; "
-                f"resume with the same page size instead of {limit}."
-            )
+            saved_page_size = state.window_page_size
+            if saved_page_size < 1:
+                raise SamGovError("The saved SAM.gov page size is invalid; refusing to resume.")
+            # Preserve the count of records already covered by the old cursor.
+            # Floor division deliberately replays any overlapping records rather
+            # than skipping records when the new page size does not divide evenly.
+            state.next_offset = (state.next_offset * saved_page_size) // limit
+            state.window_page_size = limit
+            state.save(update_fields=[
+                "next_offset", "window_page_size", "updated_at",
+            ])
         # Recover hard-killed workers; the command budget is at most five minutes.
         stale_before = lease_now - timedelta(minutes=30)
         IngestionRun.objects.filter(feed_key=FEED_KEY, status=IngestionRun.Status.RUNNING, started_at__lt=stale_before).update(
