@@ -34,6 +34,18 @@ class SamGovNormalizationTests(TestCase):
         self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.VALID)
         self.assertEqual(normalized["latest_payload"]["noticeId"], "SAM-1")
 
+    def test_full_parent_path_is_preserved_as_the_agency_hierarchy(self):
+        payload = sample_payload(
+            fullParentPathName="GENERAL SERVICES ADMINISTRATION.FEDERAL ACQUISITION SERVICE.GSA/FAS CENTER FOR IT SCHEDULE PROG",
+            department="Deprecated department value",
+            subtier="Deprecated subtier value",
+        )
+        normalized = normalize_sam_notice(payload)
+        self.assertEqual(
+            normalized["agency_name"],
+            "GENERAL SERVICES ADMINISTRATION.FEDERAL ACQUISITION SERVICE.GSA/FAS CENTER FOR IT SCHEDULE PROG",
+        )
+
     def test_deadline_before_posted_date_is_invalid(self):
         normalized = normalize_sam_notice(sample_payload(responseDeadLine="2026-12-19T10:00:00Z"))
         self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.INVALID)
