@@ -106,7 +106,7 @@ class SamGovIngestionTests(TestCase):
             timezone.now() + __import__("datetime").timedelta(minutes=5, seconds=1),
         )
 
-    def test_budget_exhaustion_checkpoints_after_last_processed_record(self):
+    def test_budget_exhaustion_retains_current_page_for_replay(self):
         page = {
             "totalRecords": 2,
             "opportunitiesData": [sample_payload("SAM-1"), sample_payload("SAM-2")],
