@@ -128,6 +128,23 @@ class SamGovIngestionTests(TestCase):
         self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
 
 
+    def test_legacy_nonzero_cursor_is_rejected_without_guessing_page_size(self):
+        state = PollingState.objects.create(
+            feed_key="sam_opportunities_p_o",
+            window_posted_from=date(2026, 12, 20),
+            window_posted_to=date(2026, 12, 21),
+            next_offset=20,
+        )
+        with self.assertRaisesRegex(SamGovError, "predates page-size tracking"):
+            ingest_opportunities(
+                date(2026, 12, 20), date(2026, 12, 21),
+                api_key="test-key", limit=250, max_pages=1,
+            )
+        state.refresh_from_db()
+        self.assertEqual(state.next_offset, 20)
+        self.assertIsNone(state.lease_expires_at)
+        self.assertEqual(IngestionRun.objects.count(), 0)
+
     def test_resume_rejects_a_changed_page_size_without_acquiring_a_lease(self):
         posted_from, posted_to = date(2026, 12, 20), date(2026, 12, 21)
         page = {"totalRecords": 4, "opportunitiesData": [sample_payload("SIZE-1"), sample_payload("SIZE-2")]}
