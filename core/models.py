@@ -191,9 +191,12 @@ class ProfileFilter(models.Model):
         if self.filter_type == self.FilterType.NAICS and not re.fullmatch(r"\d{6}", value):
             raise ValidationError({"value": "NAICS filters must contain exactly six digits."})
         if self.filter_type in {self.FilterType.DEADLINE_FROM, self.FilterType.DEADLINE_TO}:
-            parsed = parse_date(value)
+            try:
+                parsed = parse_date(value)
+            except (TypeError, ValueError, OverflowError):
+                parsed = None
             if parsed is None:
-                raise ValidationError({"value": "Deadline filters must use YYYY-MM-DD."})
+                raise ValidationError({"value": "Deadline filters must use a real date in YYYY-MM-DD format."})
             other_type = (
                 self.FilterType.DEADLINE_TO
                 if self.filter_type == self.FilterType.DEADLINE_FROM
@@ -201,7 +204,10 @@ class ProfileFilter(models.Model):
             )
             other = self.profile.filters.filter(filter_type=other_type).exclude(pk=self.pk).first()
             if other and other.value:
-                other_date = parse_date(other.value)
+                try:
+                    other_date = parse_date(other.value)
+                except (TypeError, ValueError, OverflowError):
+                    other_date = None
                 if other_date:
                     invalid = (
                         self.filter_type == self.FilterType.DEADLINE_FROM and parsed > other_date

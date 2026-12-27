@@ -128,22 +128,38 @@ class SamGovIngestionTests(TestCase):
         self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
 
 
-    def test_legacy_nonzero_cursor_is_rejected_without_guessing_page_size(self):
-        state = PollingState.objects.create(
+    def test_legacy_nonzero_cursor_restarts_window_from_page_zero(self):
+        posted_from, posted_to = date(2026, 12, 20), date(2026, 12, 21)
+        PollingState.objects.create(
             feed_key="sam_opportunities_p_o",
-            window_posted_from=date(2026, 12, 20),
-            window_posted_to=date(2026, 12, 21),
+            window_posted_from=posted_from,
+            window_posted_to=posted_to,
             next_offset=20,
+            initial_backfill_complete=True,
+            catchup_required=True,
         )
-        with self.assertRaisesRegex(SamGovError, "predates page-size tracking"):
-            ingest_opportunities(
-                date(2026, 12, 20), date(2026, 12, 21),
-                api_key="test-key", limit=250, max_pages=1,
+        page = {"totalRecords": 2, "opportunitiesData": [sample_payload("LEGACY-1")]}
+        with patch("core.sam_gov._fetch_page", return_value=page) as fetch:
+            run = ingest_opportunities(
+                posted_from, posted_to, api_key="test-key", limit=1, max_pages=1,
             )
-        state.refresh_from_db()
-        self.assertEqual(state.next_offset, 20)
+        self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
+        self.assertEqual(fetch.call_args.args[3], 0)
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        self.assertEqual(state.next_offset, 1)
+        self.assertEqual(state.window_page_size, 1)
+        self.assertFalse(state.initial_backfill_complete)
+        self.assertFalse(state.catchup_required)
         self.assertIsNone(state.lease_expires_at)
-        self.assertEqual(IngestionRun.objects.count(), 0)
+
+    def test_impossible_sam_dates_are_marked_invalid_without_crashing(self):
+        normalized = normalize_sam_notice(sample_payload(
+            postedDate="2026-02-30",
+            responseDeadLine="2026-02-30",
+        ))
+        self.assertIsNone(normalized["posted_date"])
+        self.assertIsNone(normalized["response_deadline"])
+        self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.INVALID)
 
     def test_resume_rejects_a_changed_page_size_without_acquiring_a_lease(self):
         posted_from, posted_to = date(2026, 12, 20), date(2026, 12, 21)
