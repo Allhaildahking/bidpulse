@@ -2,7 +2,7 @@ name: Django checks
 
 on:
   push:
-    branches: [main, "feat/**", "security/**"]
+    branches: [main, "feat/**", "fix/**", "security/**"]
     paths-ignore:
       - "core/migrations/**"
   pull_request:
@@ -14,6 +14,7 @@ permissions:
 
 jobs:
   test:
+    name: Django checks /test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:

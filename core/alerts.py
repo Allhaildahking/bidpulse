@@ -2,7 +2,7 @@
 import html
 import json
 import os
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
@@ -11,7 +11,7 @@ from django.conf import settings
 from django.core import signing
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.urls import reverse
 from django.utils import timezone
 
@@ -43,25 +43,86 @@ def _recipient(profile):
     return destination
 
 
-def _matches_since_last_successful_alert(profile, kind, now):
-    """Return active matches not covered by the last successfully sent alert."""
-    last_sent_at = Alert.objects.filter(
-        profile=profile,
-        kind=kind,
-        status=Alert.Status.SENT,
-        sent_at__isnull=False,
-    ).order_by("-sent_at").values_list("sent_at", flat=True).first()
-    window_start = last_sent_at or (now - timedelta(days=1))
+def _has_successful_alert_for_activation(match, kind=None):
+    """Check AlertItem history for a successful email covering this activation."""
+    items = AlertItem.objects.filter(
+        match=match,
+        created_at__gte=match.matched_at,
+        alert__status=Alert.Status.SENT,
+        alert__sent_at__isnull=False,
+    )
+    if kind:
+        items = items.filter(alert__kind=kind)
+    return items.exists()
+
+
+def _has_digest_delivery_for_activation(match):
+    """Treat sent or retryable digest items as covered, but not exhausted failures."""
+    items = AlertItem.objects.filter(
+        match=match,
+        created_at__gte=match.matched_at,
+        alert__kind=Alert.Kind.DIGEST,
+    ).exclude(alert__status=Alert.Status.CANCELLED)
+    for item in items.select_related("alert"):
+        alert = item.alert
+        if alert.status == Alert.Status.SENT:
+            return True
+        if alert.status in {Alert.Status.PENDING, Alert.Status.SENDING}:
+            return True
+        if alert.status == Alert.Status.FAILED and alert.attempt_count < MAX_ATTEMPTS:
+            return True
+    return False
+
+
+def _has_urgent_delivery_for_activation(match, now):
+    """Avoid digest duplication while an urgent delivery is pending or has succeeded."""
+    items = AlertItem.objects.filter(
+        match=match,
+        created_at__gte=match.matched_at,
+        alert__kind=Alert.Kind.URGENT,
+    ).exclude(alert__status=Alert.Status.CANCELLED)
+    for item in items.select_related("alert"):
+        alert = item.alert
+        if alert.status == Alert.Status.SENT:
+            return True
+        if alert.status in {Alert.Status.PENDING, Alert.Status.SENDING}:
+            return True
+        if alert.status == Alert.Status.FAILED and alert.attempt_count < MAX_ATTEMPTS:
+            return True
+    return False
+
+
+def _match_is_current(match, now):
+    notice = match.notice
+    return (
+        match.status == Match.Status.ACTIVE
+        and notice.is_active
+        and (notice.response_deadline is None or notice.response_deadline > now)
+    )
+
+
+def _urgent_deadline_eligible(match, now):
+    deadline = match.notice.response_deadline
+    return deadline is not None and now < deadline <= now + timedelta(hours=48)
+
+
+def _profile_matches(profile, now):
     return Match.objects.filter(
         profile=profile,
         status=Match.Status.ACTIVE,
-        matched_at__gt=window_start,
-        matched_at__lte=now,
-    ).select_related("notice").order_by("matched_at", "id")
+        notice__is_active=True,
+    ).filter(
+        Q(notice__response_deadline__isnull=True)
+        | Q(notice__response_deadline__gt=now)
+    ).select_related("notice").order_by(
+        F("notice__response_deadline").asc(nulls_last=True),
+        "matched_at",
+        "id",
+    )
 
 
 def queue_profile_alerts(now=None):
-    """Queue Pro/Agency urgent alerts and Starter daily digests without duplicate keys."""
+    """Queue one local-day digest for every plan and separate Pro/Agency urgent alerts."""
     now = now or timezone.now()
     counts = {"profiles_checked": 0, "alerts_created": 0, "items_added": 0}
     profiles = ClientProfile.objects.filter(
@@ -75,14 +136,39 @@ def queue_profile_alerts(now=None):
             continue
         counts["profiles_checked"] += 1
         tz = ZoneInfo(profile.user.timezone or "America/New_York")
-        local_date = timezone.localtime(now, tz).date()
+        local_now = timezone.localtime(now, tz)
+        local_date = local_now.date()
         plan = _active_plan(profile.user)
+        matches = list(_profile_matches(profile, now))
+
+        # Cancel stale urgent items even if the account has since downgraded.
+        queued_urgent = Alert.objects.filter(
+            profile=profile,
+            kind=Alert.Kind.URGENT,
+            status__in=[Alert.Status.PENDING, Alert.Status.FAILED],
+            attempt_count__lt=MAX_ATTEMPTS,
+        ).prefetch_related("items__match__notice")
+        for urgent_alert in queued_urgent:
+            urgent_items = list(urgent_alert.items.all())
+            if (
+                len(urgent_items) != 1
+                or not _match_is_current(urgent_items[0].match, now)
+                or urgent_items[0].created_at < urgent_items[0].match.matched_at
+                or not _urgent_deadline_eligible(urgent_items[0].match, now)
+            ):
+                urgent_alert.status = Alert.Status.CANCELLED
+                urgent_alert.last_error = "Urgent alert cancelled because its match is inactive or its deadline is outside the 48-hour window."
+                urgent_alert.save(update_fields=["status", "last_error", "updated_at"])
 
         if plan in {Subscription.Plan.PRO, Subscription.Plan.AGENCY}:
-            # Recover every active match since the last successful urgent delivery.
-            # Include the activation timestamp so a re-opened match can alert again.
-            matches = _matches_since_last_successful_alert(profile, Alert.Kind.URGENT, now)
+            # One urgent alert per activation, and only for an actual future deadline
+            # no more than 48 hours away. The activation timestamp makes reactivation
+            # eligible without repeating a successful alert for the previous activation.
             for match in matches:
+                if not _urgent_deadline_eligible(match, now):
+                    continue
+                if _has_successful_alert_for_activation(match, Alert.Kind.URGENT):
+                    continue
                 key = f"urgent:{profile.id}:{match.id}:{match.matched_at.isoformat()}"
                 alert, created = Alert.objects.get_or_create(
                     idempotency_key=key,
@@ -93,44 +179,74 @@ def queue_profile_alerts(now=None):
                         "scheduled_for": now,
                     },
                 )
+                # A cancelled, never-attempted alert may become eligible again if
+                # the deadline moves back inside the window or the plan is restored.
+                if alert.status == Alert.Status.CANCELLED and alert.attempt_count == 0:
+                    alert.status = Alert.Status.PENDING
+                    alert.recipient_email = recipient
+                    alert.scheduled_for = now
+                    alert.last_error = ""
+                    alert.save(update_fields=[
+                        "status", "recipient_email", "scheduled_for", "last_error", "updated_at"
+                    ])
                 counts["alerts_created"] += int(created)
-                if alert.status in {Alert.Status.PENDING, Alert.Status.FAILED}:
-                    _, item_created = AlertItem.objects.get_or_create(alert=alert, match=match)
+                # Never mutate the contents after the first delivery attempt.
+                if alert.status == Alert.Status.PENDING and alert.attempt_count == 0:
+                    _, item_created = AlertItem.objects.get_or_create(
+                        alert=alert, match=match, defaults={"created_at": now}
+                    )
                     counts["items_added"] += int(item_created)
-        else:
-            # Starter digest is released at 08:00 in the user's own timezone.
-            if timezone.localtime(now, tz).time() < time(8, 0):
-                continue
-            matches = _matches_since_last_successful_alert(profile, Alert.Kind.DIGEST, now)
-            if not matches.exists():
-                continue
 
-            # Keep retrying one unsent digest instead of creating overlapping daily digests.
-            alert = Alert.objects.filter(
-                profile=profile,
-                kind=Alert.Kind.DIGEST,
-                status__in=[Alert.Status.PENDING, Alert.Status.FAILED],
-                attempt_count__lt=MAX_ATTEMPTS,
-            ).order_by("created_at", "pk").first()
-            created = False
-            if alert is None:
-                key = f"digest:{profile.id}:{local_date.isoformat()}"
-                alert, created = Alert.objects.get_or_create(
-                    idempotency_key=key,
-                    defaults={
-                        "profile": profile,
-                        "kind": Alert.Kind.DIGEST,
-                        "recipient_email": recipient,
-                        "scheduled_for": now,
-                    },
+
+        # All plans receive a daily digest, released no earlier than 08:00 local time.
+        if local_now.time() < time(8, 0):
+            continue
+
+        digest_key = f"digest:{profile.id}:{local_date.isoformat()}"
+        digest_matches = [
+            match for match in matches
+            if not _has_digest_delivery_for_activation(match)
+            and not _has_urgent_delivery_for_activation(match, now)
+        ]
+        if not digest_matches:
+            continue
+
+        # A single digest key enforces at most one digest per profile/local day.
+        alert = Alert.objects.filter(idempotency_key=digest_key).first()
+        created = False
+        if alert is None:
+            local_release = timezone.make_aware(
+                datetime.combine(local_date, time(8, 0)), tz
+            )
+            alert, created = Alert.objects.get_or_create(
+                idempotency_key=digest_key,
+                defaults={
+                    "profile": profile,
+                    "kind": Alert.Kind.DIGEST,
+                    "recipient_email": recipient,
+                    "scheduled_for": local_release,
+                },
+            )
+        counts["alerts_created"] += int(created)
+        # Items are immutable once an attempt has started. A retry sends the exact
+        # same snapshot; newly discovered matches wait for the next local-day digest.
+        if alert.status == Alert.Status.PENDING and alert.attempt_count == 0:
+            # Preserve previously queued eligible items, but remove stale activations,
+            # expired notices, and items now covered by a successful/queued urgent mail.
+            for existing_item in alert.items.select_related("match__notice"):
+                existing_match = existing_item.match
+                if (
+                    not _match_is_current(existing_match, now)
+                    or existing_item.created_at < existing_match.matched_at
+                    or _has_urgent_delivery_for_activation(existing_match, now)
+                ):
+                    existing_item.delete()
+            for match in digest_matches:
+                _, item_created = AlertItem.objects.get_or_create(
+                    alert=alert, match=match, defaults={"created_at": now}
                 )
-            counts["alerts_created"] += int(created)
-            if alert.status in {Alert.Status.PENDING, Alert.Status.FAILED}:
-                for match in matches:
-                    _, item_created = AlertItem.objects.get_or_create(alert=alert, match=match)
-                    counts["items_added"] += int(item_created)
+                counts["items_added"] += int(item_created)
     return counts
-
 
 def _unsubscribe_url(user):
     base_url = (os.environ.get("BRASSFERN_BASE_URL") or os.environ.get("BIDPULSE_BASE_URL", "")).rstrip("/")
@@ -155,12 +271,24 @@ def _unsubscribe_headers(user):
 
 def _email_content(alert):
     items = list(
-        alert.items.filter(match__status=Match.Status.ACTIVE)
-        .select_related("match__notice")
-        .order_by("match__matched_at")
+        alert.items.filter(
+            match__status=Match.Status.ACTIVE,
+            match__notice__is_active=True,
+        ).filter(
+            Q(match__notice__response_deadline__isnull=True)
+            | Q(match__notice__response_deadline__gt=timezone.now())
+        ).select_related("match__notice").order_by(
+            F("match__notice__response_deadline").asc(nulls_last=True),
+            "match__matched_at",
+            "match_id",
+        )
     )
     if not items:
-        raise AlertDeliveryError("Alert has no items.")
+        raise AlertDeliveryError("Alert has no eligible items.")
+    total_items = len(items)
+    more_count = max(0, total_items - 25)
+    if alert.kind == Alert.Kind.DIGEST:
+        items = items[:25]
     urgent = alert.kind == Alert.Kind.URGENT
     subject = ("New procurement match: " if urgent else "Your Brassfern daily opportunities: ") + alert.profile.name
     rows = []
@@ -190,14 +318,23 @@ def _email_content(alert):
         html.escape(unsubscribe_url, quote=True) + '">Unsubscribe from Brassfern alerts</a></p>'
         if unsubscribe_url else ""
     )
+    more_html = (
+        f"<p>{more_count} more opportunities are available on your Brassfern dashboard.</p>"
+        if more_count else ""
+    )
+    more_text = (
+        f"\n\n{more_count} more opportunities are available on your Brassfern dashboard."
+        if more_count else ""
+    )
     html_body = (
         "<div style=\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">"
         "<h2>Brassfern</h2><p>" + html.escape(heading) + "</p><h3>" +
         html.escape(alert.profile.name) + "</h3><ul>" + "".join(rows) +
-        "</ul><p>Review opportunities and deadlines on SAM.gov before submitting.</p>" +
+        "</ul>" + more_html +
+        "<p>Review opportunities and deadlines on SAM.gov before submitting.</p>" +
         unsubscribe_html + "</div>"
     )
-    text_body = f"Brassfern\n{heading}\nProfile: {alert.profile.name}\n\n" + "\n\n".join(text_rows)
+    text_body = f"Brassfern\n{heading}\nProfile: {alert.profile.name}\n\n" + "\n\n".join(text_rows) + more_text
     if unsubscribe_url:
         text_body += f"\n\nUnsubscribe: {unsubscribe_url}"
     return subject, html_body, text_body
@@ -335,12 +472,37 @@ def deliver_pending_alerts(*, limit=50, sender=None, now=None):
                 counts["skipped"] += 1
                 continue
 
-            if not alert.items.filter(match__status=Match.Status.ACTIVE).exists():
-                alert.status = Alert.Status.CANCELLED
-                alert.last_error = "Delivery cancelled because no active matches remain."
-                alert.save(update_fields=["status", "last_error", "updated_at"])
-                counts["skipped"] += 1
-                continue
+            alert_items = list(alert.items.select_related("match__notice"))
+            eligible_items = [
+                item for item in alert_items
+                if _match_is_current(item.match, now)
+            ]
+            if alert.kind == Alert.Kind.URGENT:
+                urgent_plan = _active_plan(user) in {
+                    Subscription.Plan.PRO, Subscription.Plan.AGENCY
+                }
+                if (
+                    not urgent_plan
+                    or len(eligible_items) != 1
+                    or eligible_items[0].created_at < eligible_items[0].match.matched_at
+                    or not _urgent_deadline_eligible(eligible_items[0].match, now)
+                ):
+                    alert.status = Alert.Status.CANCELLED
+                    alert.last_error = "Urgent alert cancelled because the plan or 48-hour deadline rule is no longer satisfied."
+                    alert.save(update_fields=["status", "last_error", "updated_at"])
+                    counts["skipped"] += 1
+                    continue
+            else:
+                eligible_ids = {item.pk for item in eligible_items}
+                stale_ids = [item.pk for item in alert_items if item.pk not in eligible_ids]
+                if stale_ids:
+                    alert.items.filter(pk__in=stale_ids).delete()
+                if not eligible_items:
+                    alert.status = Alert.Status.CANCELLED
+                    alert.last_error = "Delivery cancelled because no active, unexpired matches remain."
+                    alert.save(update_fields=["status", "last_error", "updated_at"])
+                    counts["skipped"] += 1
+                    continue
 
             alert.status = Alert.Status.SENDING
             alert.attempt_count += 1
