@@ -161,24 +161,53 @@ class SamGovIngestionTests(TestCase):
         self.assertIsNone(normalized["response_deadline"])
         self.assertEqual(normalized["deadline_status"], Notice.DeadlineStatus.INVALID)
 
-    def test_resume_rejects_a_changed_page_size_without_acquiring_a_lease(self):
+    def test_resume_converts_cursor_when_page_size_changes_without_skipping(self):
         posted_from, posted_to = date(2026, 12, 20), date(2026, 12, 21)
-        page = {"totalRecords": 4, "opportunitiesData": [sample_payload("SIZE-1"), sample_payload("SIZE-2")]}
-        with patch("core.sam_gov._fetch_page", return_value=page):
-            ingest_opportunities(
-                posted_from, posted_to, api_key="test-key", limit=2, max_pages=1,
-            )
-        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
-        self.assertEqual(state.next_offset, 1)
-        self.assertEqual(state.window_page_size, 2)
-
-        with self.assertRaisesRegex(SamGovError, "saved with page size 2"):
-            ingest_opportunities(
+        page = {"totalRecords": 4, "opportunitiesData": [sample_payload("SIZE-1")]}
+        PollingState.objects.create(
+            feed_key="sam_opportunities_p_o",
+            window_posted_from=posted_from,
+            window_posted_to=posted_to,
+            next_offset=1,
+            window_page_size=2,
+        )
+        with patch("core.sam_gov._fetch_page", return_value=page) as fetch:
+            run = ingest_opportunities(
                 posted_from, posted_to, api_key="test-key", limit=1, max_pages=1,
             )
-        state.refresh_from_db()
+        self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
+        self.assertEqual(fetch.call_args.args[3], 2)
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        self.assertEqual(state.next_offset, 3)
+        self.assertEqual(state.window_page_size, 1)
+        self.assertIsNone(state.lease_expires_at)
+
+    def test_scheduled_page_size_20_converts_saved_size_10_offset_1_to_page_zero(self):
+        posted_from, posted_to = date(2026, 9, 25), date(2026, 12, 23)
+        PollingState.objects.create(
+            feed_key="sam_opportunities_p_o",
+            window_posted_from=posted_from,
+            window_posted_to=posted_to,
+            next_offset=1,
+            window_page_size=10,
+        )
+        page = {
+            "totalRecords": 100,
+            "opportunitiesData": [
+                sample_payload(f"SIZE-10-TO-20-{index}") for index in range(20)
+            ],
+        }
+        with patch("core.sam_gov._fetch_page", return_value=page) as fetch:
+            run = ingest_opportunities(
+                posted_from, posted_to, api_key="test-key", limit=20, max_pages=1,
+            )
+        self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
+        self.assertEqual(fetch.call_args.args[3], 0)
+        self.assertEqual(fetch.call_args.args[4], 20)
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
         self.assertEqual(state.next_offset, 1)
-        self.assertEqual(state.window_page_size, 2)
+        self.assertEqual(state.window_page_size, 20)
+        self.assertEqual(Notice.objects.count(), 20)
         self.assertIsNone(state.lease_expires_at)
 
     def test_interrupted_page_replays_from_same_page_index(self):
