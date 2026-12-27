@@ -122,7 +122,9 @@ def normalize_sam_notice(payload):
     else:
         notice_type = raw_type
 
-    agency = (payload.get("subtier") or payload.get("department") or payload.get("fullParentPathName") or "").strip()
+    # GSA identifies fullParentPathName as the complete L1.L2.L3 hierarchy;
+    # department/subtier/office are deprecated response fields.
+    agency = (payload.get("fullParentPathName") or payload.get("department") or payload.get("subtier") or "").strip()
     return {
         "sam_notice_id": notice_id,
         "solicitation_number": str(payload.get("solicitationNumber") or "")[:128],
