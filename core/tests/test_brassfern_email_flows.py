@@ -72,7 +72,7 @@ class VerificationLinkRoundTripTests(TestCase):
         self.assertTrue(send_verification_email(user))
         self.assertEqual(len(mail.outbox), 1)
         verification_url = mail.outbox[0].body.splitlines()[0].split(": ", 1)[1]
-        token = verification_url.rsplit("/", 1)[-1]
+        token = verification_url.rstrip("/").rsplit("/", 1)[-1]
 
         confirmation = self.client.get(
             reverse("verify_email", kwargs={"token": token})
