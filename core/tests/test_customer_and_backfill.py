@@ -45,6 +45,28 @@ class CustomerApplicationTests(TestCase):
         dashboard = self.client.get(reverse("dashboard"))
         self.assertContains(dashboard, "Email verification required")
 
+    def test_duplicate_profile_name_returns_a_form_error(self):
+        user = User.objects.create_user(username="duplicate-profile", password="test-password-123")
+        ClientProfile.objects.create(user=user, name="Existing client")
+        self.client.force_login(user)
+        response = self.client.post(reverse("profile_create"), {"name": "Existing client", "description": "", "is_active": "on"})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "A profile with this name already exists.")
+        self.assertEqual(ClientProfile.objects.filter(user=user).count(), 1)
+
+    def test_duplicate_filter_returns_a_form_error(self):
+        user = User.objects.create_user(username="duplicate-filter", password="test-password-123")
+        profile = ClientProfile.objects.create(user=user, name="Filter client")
+        ProfileFilter.objects.create(profile=profile, filter_type=ProfileFilter.FilterType.INCLUDE_KEYWORD, value="IT support")
+        self.client.force_login(user)
+        response = self.client.post(reverse("profile_detail", args=[profile.pk]), {
+            "action": "add_filter", "filter_type": ProfileFilter.FilterType.INCLUDE_KEYWORD,
+            "value": "  IT   SUPPORT  ",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "This filter already exists for this profile.")
+        self.assertEqual(profile.filters.count(), 1)
+
     def test_dashboard_requires_authentication(self):
         response = self.client.get(reverse("dashboard"))
         self.assertEqual(response.status_code, 302)
@@ -158,6 +180,8 @@ class ProfileBackfillTests(TestCase):
         self.assertFalse(Alert.objects.filter(profile=profile).exists())
 
     def test_backfill_cap_counts_only_active_matches(self):
+        self.notices[0].is_active = False
+        self.notices[0].save(update_fields=["is_active"])
         inactive = Match.objects.create(
             profile=self.profile, notice=self.notices[0],
             status=Match.Status.WITHDRAWN,
