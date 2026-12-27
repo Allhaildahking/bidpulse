@@ -51,7 +51,7 @@ def run_profile_backfill(run, *, limit=MAX_MATCHES_PER_PROFILE, batch_size=BACKF
     run.save(update_fields=["status", "started_at", "error_detail"])
 
     try:
-        total_matches = Match.objects.filter(profile=profile).count()
+        total_matches = Match.objects.filter(profile=profile, status=Match.Status.ACTIVE).count()
         if total_matches >= limit:
             run.status = ProfileBackfillRun.Status.SUCCEEDED
             run.error_detail = f"Profile match cap reached ({limit}); no additional historical matches were created."
@@ -71,7 +71,7 @@ def run_profile_backfill(run, *, limit=MAX_MATCHES_PER_PROFILE, batch_size=BACKF
         batch = list(notices.order_by("-posted_date", "-pk")[:batch_size])
         created = 0
         evaluated = 0
-        total_matches = Match.objects.filter(profile=profile).count()
+        total_matches = Match.objects.filter(profile=profile, status=Match.Status.ACTIVE).count()
         for notice in batch:
             existed = Match.objects.filter(profile=profile, notice=notice).exists()
             match, result = evaluate_and_sync_match(profile, notice, now=now)
