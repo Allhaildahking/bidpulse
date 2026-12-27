@@ -257,6 +257,20 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         lease_now = timezone.now()
         if state.lease_expires_at and state.lease_expires_at > lease_now:
             raise SamGovError("A SAM.gov ingestion cycle is already running.")
+        same_window = (
+            resume
+            and state.window_posted_from == posted_from
+            and state.window_posted_to == posted_to
+        )
+        if same_window and state.next_offset and state.window_page_size is None:
+            raise SamGovError(
+                "The saved SAM.gov cursor predates page-size tracking; reset this window to page 0 before resuming."
+            )
+        if same_window and state.window_page_size is not None and state.window_page_size != limit:
+            raise SamGovError(
+                f"This window is saved with page size {state.window_page_size}; "
+                f"resume with the same page size instead of {limit}."
+            )
         # Recover hard-killed workers; the command budget is at most five minutes.
         stale_before = lease_now - timedelta(minutes=30)
         IngestionRun.objects.filter(feed_key=FEED_KEY, status=IngestionRun.Status.RUNNING, started_at__lt=stale_before).update(
@@ -267,21 +281,7 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         state.lease_expires_at = lease_now + timedelta(minutes=10)
         state.save(update_fields=["last_attempt_at", "lease_expires_at", "updated_at"])
 
-    same_window = (
-        resume
-        and state.window_posted_from == posted_from
-        and state.window_posted_to == posted_to
-    )
     if same_window:
-        if state.next_offset and state.window_page_size is None:
-            raise SamGovError(
-                "The saved SAM.gov cursor predates page-size tracking; reset this window to page 0 before resuming."
-            )
-        if state.window_page_size is not None and state.window_page_size != limit:
-            raise SamGovError(
-                f"This window is saved with page size {state.window_page_size}; "
-                f"resume with the same page size instead of {limit}."
-            )
         offset = state.next_offset
         state.window_page_size = limit
         state.save(update_fields=["window_page_size", "updated_at"])
