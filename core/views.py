@@ -5,7 +5,7 @@ from django.contrib.auth import login
 from django.core import signing
 from django.core.signing import BadSignature, SignatureExpired
 from django.contrib.auth.decorators import login_required
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.db import connection
 from django.core.exceptions import ValidationError
@@ -75,7 +75,7 @@ def dashboard(request):
 
 @login_required
 def profile_create(request):
-    form = ClientProfileForm(request.POST or None)
+    form = ClientProfileForm(request.POST or None, user=request.user)
     if request.method == "POST" and form.is_valid():
         profile = form.save(commit=False)
         profile.user = request.user
@@ -85,6 +85,8 @@ def profile_create(request):
                 queue_profile_backfill(profile, days=90)
         except ValidationError as exc:
             form.add_error(None, exc)
+        except IntegrityError:
+            form.add_error("name", "A profile with this name already exists.")
         else:
             messages.success(request, "Profile created. Recent notices are being checked.")
             return redirect("profile_detail", profile_id=profile.pk)
@@ -96,17 +98,20 @@ def profile_detail(request, profile_id):
     profile = get_object_or_404(
         ClientProfile, pk=profile_id, user=request.user, archived_at__isnull=True
     )
-    filter_form = ProfileFilterForm()
+    filter_form = ProfileFilterForm(profile=profile)
     if request.method == "POST" and request.POST.get("action") == "add_filter":
-        filter_form = ProfileFilterForm(request.POST)
+        filter_form = ProfileFilterForm(request.POST, profile=profile)
         if filter_form.is_valid():
             item = filter_form.save(commit=False)
             item.profile = profile
             try:
-                item.save()
-                queue_profile_backfill(profile, days=90)
+                with transaction.atomic():
+                    item.save()
+                    queue_profile_backfill(profile, days=90)
             except ValidationError as exc:
                 filter_form.add_error(None, exc)
+            except IntegrityError:
+                filter_form.add_error("value", "This filter already exists for this profile.")
             else:
                 messages.success(request, "Filter saved. Recent notices are being rechecked.")
                 return redirect("profile_detail", profile_id=profile.pk)
@@ -122,11 +127,15 @@ def profile_detail(request, profile_id):
 @login_required
 def profile_edit(request, profile_id):
     profile = get_object_or_404(ClientProfile, pk=profile_id, user=request.user, archived_at__isnull=True)
-    form = ClientProfileForm(request.POST or None, instance=profile)
+    form = ClientProfileForm(request.POST or None, instance=profile, user=request.user)
     if request.method == "POST" and form.is_valid():
-        form.save()
-        messages.success(request, "Profile updated.")
-        return redirect("profile_detail", profile_id=profile.pk)
+        try:
+            form.save()
+        except IntegrityError:
+            form.add_error("name", "A profile with this name already exists.")
+        else:
+            messages.success(request, "Profile updated.")
+            return redirect("profile_detail", profile_id=profile.pk)
     return render(request, "core/profile_form.html", {"form": form, "heading": "Edit profile"})
 
 
