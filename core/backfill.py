@@ -73,12 +73,17 @@ def run_profile_backfill(run, *, limit=MAX_MATCHES_PER_PROFILE, batch_size=BACKF
         evaluated = 0
         total_matches = Match.objects.filter(profile=profile, status=Match.Status.ACTIVE).count()
         for notice in batch:
-            existed = Match.objects.filter(profile=profile, notice=notice).exists()
+            existing_match = Match.objects.filter(
+                profile=profile, notice=notice
+            ).only("status").first()
             match, result = evaluate_and_sync_match(profile, notice, now=now)
             evaluated += 1
-            if result.matched and not existed and match:
-                created += 1
-                total_matches += 1
+            if result.matched and match:
+                if existing_match is None:
+                    created += 1
+                if existing_match is None or existing_match.status != Match.Status.ACTIVE:
+                    # Count both new matches and reactivations against the active cap.
+                    total_matches += 1
             run.last_notice_posted_date = notice.posted_date
             run.last_notice_pk = notice.pk
             if total_matches >= limit:
