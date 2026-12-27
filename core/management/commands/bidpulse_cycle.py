@@ -35,7 +35,7 @@ class Command(BaseCommand):
         due = options["force_poll"] or state.next_poll_at is None or state.next_poll_at <= now
         if due:
             # Resume an existing window before opening a newer one.
-            if state.next_offset and state.window_posted_from and state.window_posted_to:
+            if state.window_posted_from and state.window_posted_to:
                 posted_from, posted_to = state.window_posted_from, state.window_posted_to
             elif state.catchup_required or not state.initial_backfill_complete:
                 posted_to = now.date()
