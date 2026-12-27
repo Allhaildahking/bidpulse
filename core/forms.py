@@ -1,6 +1,7 @@
 from django import forms
 from django.contrib.auth.forms import UserCreationForm
 from django.core.exceptions import ValidationError
+import unicodedata
 
 from core.models import ClientProfile, ProfileFilter, User
 
@@ -27,6 +28,18 @@ class SignUpForm(UserCreationForm):
 
 
 class ClientProfileForm(forms.ModelForm):
+    def __init__(self, *args, user=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.user = user or getattr(self.instance, "user", None)
+
+    def clean_name(self):
+        name = " ".join(self.cleaned_data["name"].split())
+        if self.user and ClientProfile.objects.filter(
+            user=self.user, archived_at__isnull=True, name__iexact=name
+        ).exclude(pk=self.instance.pk).exists():
+            raise ValidationError("A profile with this name already exists.")
+        return name
+
     class Meta:
         model = ClientProfile
         fields = ("name", "description", "is_active")
@@ -34,6 +47,23 @@ class ClientProfileForm(forms.ModelForm):
 
 
 class ProfileFilterForm(forms.ModelForm):
+    def __init__(self, *args, profile=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.profile = profile or getattr(self.instance, "profile", None)
+
+    def clean(self):
+        cleaned = super().clean()
+        filter_type = cleaned.get("filter_type")
+        value = cleaned.get("value")
+        if self.profile and filter_type and value:
+            normalized = unicodedata.normalize("NFKC", " ".join(value.split())).casefold()
+            duplicate = self.profile.filters.filter(
+                filter_type=filter_type, normalized_value=normalized
+            ).exclude(pk=self.instance.pk).exists()
+            if duplicate:
+                self.add_error("value", "This filter already exists for this profile.")
+        return cleaned
+
     class Meta:
         model = ProfileFilter
         fields = ("filter_type", "value")

@@ -48,3 +48,41 @@ class BrassfernVerificationEmailTests(SimpleTestCase):
 
         with self.assertRaisesMessage(RuntimeError, "Email verification is not configured"):
             send_verification_email(user)
+
+
+from django.test import TestCase, override_settings
+from django.core import mail
+from django.urls import reverse
+
+from core.models import User
+
+
+class VerificationLinkRoundTripTests(TestCase):
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        DEFAULT_FROM_EMAIL="Brassfern <sender@example.com>",
+    )
+    @patch.dict(os.environ, {"BRASSFERN_BASE_URL": "https://brassfern.example"}, clear=True)
+    def test_sent_verification_link_can_verify_the_account(self):
+        user = User.objects.create_user(
+            username="roundtrip", email="roundtrip@example.com",
+            password="Strong-password-921!",
+        )
+
+        self.assertTrue(send_verification_email(user))
+        self.assertEqual(len(mail.outbox), 1)
+        verification_url = mail.outbox[0].body.splitlines()[0].split(": ", 1)[1]
+        token = verification_url.rstrip("/").rsplit("/", 1)[-1]
+
+        confirmation = self.client.get(
+            reverse("verify_email", kwargs={"token": token})
+        )
+        self.assertEqual(confirmation.status_code, 200)
+        self.assertContains(confirmation, "Confirm")
+
+        verified = self.client.post(
+            reverse("verify_email", kwargs={"token": token})
+        )
+        self.assertEqual(verified.status_code, 200)
+        user.refresh_from_db()
+        self.assertIsNotNone(user.email_verified_at)

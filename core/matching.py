@@ -44,6 +44,13 @@ def evaluate_profile_notice(profile, notice, now=None):
 
     if not profile.is_active or profile.archived_at:
         return MatchEvaluation(False, "profile_inactive")
+    positive_types = {
+        ProfileFilter.FilterType.INCLUDE_KEYWORD,
+        ProfileFilter.FilterType.NAICS,
+        ProfileFilter.FilterType.AGENCY,
+    }
+    if not any(grouped.get(filter_type) for filter_type in positive_types):
+        return MatchEvaluation(False, "positive_filter_required")
     if not notice.is_active:
         return MatchEvaluation(False, "notice_inactive")
     if notice.notice_type.strip().casefold() not in {"solicitation", "presolicitation"}:
@@ -57,7 +64,12 @@ def evaluate_profile_notice(profile, notice, now=None):
     if naics and notice.naics_code not in naics:
         return MatchEvaluation(False, "naics_mismatch")
     agencies = grouped.get(ProfileFilter.FilterType.AGENCY, [])
-    if agencies and not any(normalize_exact(notice.agency_name) == normalize_exact(v) for v in agencies):
+    agency_path = [normalize_exact(part) for part in (notice.agency_name or "").split(".") if normalize_exact(part)]
+    if agencies and not any(
+        normalize_exact(value) == normalize_exact(notice.agency_name)
+        or normalize_exact(value) in agency_path
+        for value in agencies
+    ):
         return MatchEvaluation(False, "agency_mismatch")
 
     lower = grouped.get(ProfileFilter.FilterType.DEADLINE_FROM, [])

@@ -6,7 +6,7 @@ from django.utils import timezone
 from django.core import signing
 
 from core.backfill import queue_profile_backfill, run_profile_backfill
-from core.models import ClientProfile, Match, Notice, ProfileBackfillRun, Subscription, User
+from core.models import ClientProfile, Match, Notice, ProfileBackfillRun, ProfileFilter, Subscription, User
 
 
 class CustomerApplicationTests(TestCase):
@@ -44,6 +44,28 @@ class CustomerApplicationTests(TestCase):
         self.assertTrue(self.client.session.get("_auth_user_id"))
         dashboard = self.client.get(reverse("dashboard"))
         self.assertContains(dashboard, "Email verification required")
+
+    def test_duplicate_profile_name_returns_a_form_error(self):
+        user = User.objects.create_user(username="duplicate-profile", password="test-password-123")
+        ClientProfile.objects.create(user=user, name="Existing client")
+        self.client.force_login(user)
+        response = self.client.post(reverse("profile_create"), {"name": "Existing client", "description": "", "is_active": "on"})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "A profile with this name already exists.")
+        self.assertEqual(ClientProfile.objects.filter(user=user).count(), 1)
+
+    def test_duplicate_filter_returns_a_form_error(self):
+        user = User.objects.create_user(username="duplicate-filter", password="test-password-123")
+        profile = ClientProfile.objects.create(user=user, name="Filter client")
+        ProfileFilter.objects.create(profile=profile, filter_type=ProfileFilter.FilterType.INCLUDE_KEYWORD, value="IT support")
+        self.client.force_login(user)
+        response = self.client.post(reverse("profile_detail", args=[profile.pk]), {
+            "action": "add_filter", "filter_type": ProfileFilter.FilterType.INCLUDE_KEYWORD,
+            "value": "  IT   SUPPORT  ",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "This filter already exists for this profile.")
+        self.assertEqual(profile.filters.count(), 1)
 
     def test_dashboard_requires_authentication(self):
         response = self.client.get(reverse("dashboard"))
@@ -87,6 +109,11 @@ class ProfileBackfillTests(TestCase):
             )
             for i in range(3)
         ]
+        ProfileFilter.objects.create(
+            profile=self.profile,
+            filter_type=ProfileFilter.FilterType.INCLUDE_KEYWORD,
+            value="Opportunity",
+        )
         self.run = queue_profile_backfill(self.profile, days=90)
 
     def test_queueing_same_active_window_reuses_existing_run(self):
@@ -151,3 +178,42 @@ class ProfileBackfillTests(TestCase):
         Match.objects.create(profile=profile, notice=notice)
         queue_profile_alerts()
         self.assertFalse(Alert.objects.filter(profile=profile).exists())
+
+    def test_backfill_cap_counts_only_active_matches(self):
+        self.notices[0].is_active = False
+        self.notices[0].save(update_fields=["is_active"])
+        inactive = Match.objects.create(
+            profile=self.profile, notice=self.notices[0],
+            status=Match.Status.WITHDRAWN,
+        )
+        run = queue_profile_backfill(self.profile, days=90)
+        result = run_profile_backfill(run, limit=1, batch_size=3)
+        self.assertEqual(result.status, ProfileBackfillRun.Status.SUCCEEDED)
+        self.assertEqual(
+            Match.objects.filter(profile=self.profile, status=Match.Status.ACTIVE).count(),
+            1,
+        )
+        inactive.refresh_from_db()
+        self.assertEqual(inactive.status, Match.Status.WITHDRAWN)
+
+    def test_reactivated_matches_count_toward_the_active_cap(self):
+        withdrawn = Match.objects.create(
+            profile=self.profile, notice=self.notices[0],
+            status=Match.Status.WITHDRAWN,
+        )
+        result = run_profile_backfill(self.run, limit=1, batch_size=3)
+        withdrawn.refresh_from_db()
+        self.assertEqual(withdrawn.status, Match.Status.ACTIVE)
+        self.assertEqual(result.matches_created, 0)
+        self.assertEqual(
+            Match.objects.filter(profile=self.profile, status=Match.Status.ACTIVE).count(),
+            1,
+        )
+        self.assertEqual(result.status, ProfileBackfillRun.Status.SUCCEEDED)
+
+    def test_profile_without_positive_filter_is_not_backfilled_into_matches(self):
+        self.profile.filters.all().delete()
+        run = queue_profile_backfill(self.profile, days=90)
+        result = run_profile_backfill(run, batch_size=10)
+        self.assertEqual(result.status, ProfileBackfillRun.Status.SUCCEEDED)
+        self.assertEqual(Match.objects.filter(profile=self.profile, status=Match.Status.ACTIVE).count(), 0)

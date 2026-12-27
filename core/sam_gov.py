@@ -122,7 +122,9 @@ def normalize_sam_notice(payload):
     else:
         notice_type = raw_type
 
-    agency = (payload.get("subtier") or payload.get("department") or payload.get("fullParentPathName") or "").strip()
+    # GSA identifies fullParentPathName as the complete L1.L2.L3 hierarchy;
+    # department/subtier/office are deprecated response fields.
+    agency = (payload.get("fullParentPathName") or payload.get("department") or payload.get("subtier") or "").strip()
     return {
         "sam_notice_id": notice_id,
         "solicitation_number": str(payload.get("solicitationNumber") or "")[:128],
@@ -255,6 +257,20 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         lease_now = timezone.now()
         if state.lease_expires_at and state.lease_expires_at > lease_now:
             raise SamGovError("A SAM.gov ingestion cycle is already running.")
+        same_window = (
+            resume
+            and state.window_posted_from == posted_from
+            and state.window_posted_to == posted_to
+        )
+        if same_window and state.next_offset and state.window_page_size is None:
+            raise SamGovError(
+                "The saved SAM.gov cursor predates page-size tracking; reset this window to page 0 before resuming."
+            )
+        if same_window and state.window_page_size is not None and state.window_page_size != limit:
+            raise SamGovError(
+                f"This window is saved with page size {state.window_page_size}; "
+                f"resume with the same page size instead of {limit}."
+            )
         # Recover hard-killed workers; the command budget is at most five minutes.
         stale_before = lease_now - timedelta(minutes=30)
         IngestionRun.objects.filter(feed_key=FEED_KEY, status=IngestionRun.Status.RUNNING, started_at__lt=stale_before).update(
@@ -265,14 +281,20 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         state.lease_expires_at = lease_now + timedelta(minutes=10)
         state.save(update_fields=["last_attempt_at", "lease_expires_at", "updated_at"])
 
-    if resume and state.window_posted_from == posted_from and state.window_posted_to == posted_to:
+    if same_window:
         offset = state.next_offset
+        state.window_page_size = limit
+        state.save(update_fields=["window_page_size", "updated_at"])
     else:
         offset = 0
         state.window_posted_from = posted_from
         state.window_posted_to = posted_to
         state.next_offset = 0
-        state.save(update_fields=["window_posted_from", "window_posted_to", "next_offset", "updated_at"])
+        state.window_page_size = limit
+        state.save(update_fields=[
+            "window_posted_from", "window_posted_to", "next_offset",
+            "window_page_size", "updated_at",
+        ])
 
     run = IngestionRun.objects.create(posted_from=posted_from, posted_to=posted_to)
 
@@ -294,13 +316,14 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             processed_count = 0
             for record_index, payload in enumerate(records, start=1):
                 if time.monotonic() >= deadline:
-                    # Every successful notice upsert has committed independently.
-                    # Resume at the first record that has not been processed.
-                    state.next_offset = offset + processed_count
+                    # SAM.gov offset is a page index, not a record index. Keep
+                    # this page as the checkpoint and replay it safely; notice upserts
+                    # are idempotent, so already-processed records are harmless.
+                    state.next_offset = offset
                     state.save(update_fields=["next_offset", "updated_at"])
                     raise SamGovError(
                         f"Ingestion budget exhausted after {processed_count}/{len(records)} "
-                        f"records; checkpoint advanced to offset {state.next_offset}."
+                        f"records; page {state.next_offset} retained for safe replay."
                     )
                 notice_id = str(payload.get("noticeId") or "")
                 if not notice_id:
@@ -325,15 +348,17 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
                         int((time.monotonic() - record_started) * 1000),
                         int((time.monotonic() - (deadline - max_seconds)) * 1000),
                     )
-            offset += len(records)
+            # GSA defines offset as a zero-based page index. Advance one
+            # page regardless of the number of records returned.
+            offset += 1
             state.next_offset = offset
             state.save(update_fields=["next_offset", "updated_at"])
-            if offset >= total or len(records) < limit:
+            if offset * limit >= total:
                 break
             if page_index + 1 < max_pages:
                 sleep(0.2)
 
-        completed = offset >= total or total == 0
+        completed = total == 0 or offset * limit >= total or not records
         run.status = IngestionRun.Status.SUCCEEDED if completed else IngestionRun.Status.PARTIAL
         run.completed_at = timezone.now()
         run.save()
@@ -348,6 +373,7 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             state.window_posted_from = None
             state.window_posted_to = None
             state.next_offset = 0
+            state.window_page_size = None
         if completed:
             state.last_success_at = timezone.now()
             state.failure_count = 0
@@ -359,7 +385,7 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         state.save(update_fields=[
             "last_success_at", "failure_count", "last_error", "next_poll_at",
             "lease_expires_at", "window_posted_from", "window_posted_to",
-            "next_offset", "initial_backfill_complete", "catchup_required", "updated_at",
+            "next_offset", "window_page_size", "initial_backfill_complete", "catchup_required", "updated_at",
         ])
         return run
     except Exception as exc:

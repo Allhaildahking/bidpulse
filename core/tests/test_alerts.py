@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from core.alerts import _email_content, deliver_pending_alerts, queue_profile_alerts, send_resend_email, send_sendliberty_email
 from core.matching import evaluate_and_sync_match
-from core.models import Alert, AlertItem, ClientProfile, Match, Notice, Subscription, User
+from core.models import Alert, AlertItem, ClientProfile, Match, Notice, ProfileFilter, Subscription, User
 
 
 class AlertPipelineTests(TestCase):
@@ -17,6 +17,11 @@ class AlertPipelineTests(TestCase):
             timezone="America/New_York", email_verified_at=timezone.now(),
         )
         self.profile = ClientProfile.objects.create(user=self.user, name="Federal IT")
+        ProfileFilter.objects.create(
+            profile=self.profile,
+            filter_type=ProfileFilter.FilterType.INCLUDE_KEYWORD,
+            value="IT",
+        )
         self.notice = Notice.objects.create(
             sam_notice_id="ALERT-1", title="IT modernization services",
             agency_name="Department of Defense", notice_type="Solicitation",

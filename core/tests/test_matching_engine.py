@@ -21,8 +21,10 @@ class MatchingEngineTests(TestCase):
     def add_filter(self, kind, value):
         return ProfileFilter.objects.create(profile=self.profile, filter_type=kind, value=value)
 
-    def test_no_filters_matches_supported_active_notice(self):
-        self.assertTrue(evaluate_profile_notice(self.profile, self.notice).matched)
+    def test_no_filters_cannot_match_supported_active_notice(self):
+        result = evaluate_profile_notice(self.profile, self.notice)
+        self.assertFalse(result.matched)
+        self.assertEqual(result.reason, "positive_filter_required")
 
     def test_naics_is_exact(self):
         self.add_filter(ProfileFilter.FilterType.NAICS, "541512")
@@ -50,16 +52,19 @@ class MatchingEngineTests(TestCase):
         self.assertEqual(evaluate_profile_notice(self.profile, self.notice).reason, "excluded_keyword")
 
     def test_deadline_filter_rejects_missing_deadline(self):
+        self.add_filter(ProfileFilter.FilterType.INCLUDE_KEYWORD, "IT")
         self.add_filter(ProfileFilter.FilterType.DEADLINE_FROM, "2026-12-01")
         self.notice.response_deadline = None
         self.notice.deadline_status = Notice.DeadlineStatus.MISSING
         self.assertEqual(evaluate_profile_notice(self.profile, self.notice).reason, "deadline_missing")
 
     def test_invalid_deadline_never_matches(self):
+        self.add_filter(ProfileFilter.FilterType.INCLUDE_KEYWORD, "IT")
         self.notice.deadline_status = Notice.DeadlineStatus.INVALID
         self.assertEqual(evaluate_profile_notice(self.profile, self.notice).reason, "invalid_deadline")
 
     def test_unsupported_and_expired_notices_do_not_match(self):
+        self.add_filter(ProfileFilter.FilterType.INCLUDE_KEYWORD, "IT")
         self.notice.notice_type = "Award Notice"
         self.assertEqual(evaluate_profile_notice(self.profile, self.notice).reason, "unsupported_notice_type")
         self.notice.notice_type = "Solicitation"
@@ -67,6 +72,7 @@ class MatchingEngineTests(TestCase):
         self.assertEqual(evaluate_profile_notice(self.profile, self.notice).reason, "expired")
 
     def test_match_history_is_preserved_when_filters_change(self):
+        self.add_filter(ProfileFilter.FilterType.INCLUDE_KEYWORD, "IT")
         match, result = evaluate_and_sync_match(self.profile, self.notice)
         self.assertTrue(result.matched)
         self.add_filter(ProfileFilter.FilterType.NAICS, "999999")
@@ -76,3 +82,13 @@ class MatchingEngineTests(TestCase):
         self.assertEqual(existing.pk, match.pk)
         self.assertEqual(existing.status, Match.Status.NO_LONGER_MATCHES)
         self.assertEqual(Match.objects.count(), 1)
+
+    def test_profile_without_positive_filter_cannot_match(self):
+        result = evaluate_profile_notice(self.profile, self.notice)
+        self.assertFalse(result.matched)
+        self.assertEqual(result.reason, "positive_filter_required")
+
+    def test_agency_filter_matches_a_component_of_sam_parent_path(self):
+        self.notice.agency_name = "GENERAL SERVICES ADMINISTRATION.FEDERAL ACQUISITION SERVICE.GSA/FAS CENTER FOR IT SCHEDULE PROG"
+        self.add_filter(ProfileFilter.FilterType.AGENCY, "Federal Acquisition Service")
+        self.assertTrue(evaluate_profile_notice(self.profile, self.notice).matched)

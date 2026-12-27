@@ -18,7 +18,8 @@ def send_verification_email(user):
 
     token = signing.dumps(
         {"uid": user.pk, "email": user.email.casefold()},
-        # Preserve the legacy salt so already-issued verification links remain valid.\n        salt="bidpulse.email.verify",
+        # Preserve the legacy salt so already-issued verification links remain valid.
+        salt="bidpulse.email.verify",
     )
     url = base_url + reverse("verify_email", kwargs={"token": token})
     safe_url = html.escape(url, quote=True)

@@ -418,10 +418,11 @@ class PollingState(models.Model):
     next_poll_at = models.DateTimeField(null=True, blank=True)
     failure_count = models.PositiveIntegerField(default=0)
     lease_expires_at = models.DateTimeField(null=True, blank=True)
-    # Resumable offset for the current posted-date polling window.
+    # Resumable zero-based SAM.gov page index for the current polling window.
     window_posted_from = models.DateField(null=True, blank=True)
     window_posted_to = models.DateField(null=True, blank=True)
     next_offset = models.PositiveIntegerField(default=0)
+    window_page_size = models.PositiveIntegerField(null=True, blank=True)
     initial_backfill_complete = models.BooleanField(default=False)
     catchup_required = models.BooleanField(default=False)
     last_error = models.TextField(blank=True)
