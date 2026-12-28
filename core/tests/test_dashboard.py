@@ -79,9 +79,9 @@ class OpportunityDeduplicationTests(DashboardScopeTests):
         Match.objects.create(profile=self.profile, notice=newer, status=Match.Status.ACTIVE)
         response = self.client.get(reverse("dashboard"))
         self.assertEqual(response.context["matched_notice_count"], 2)
-        self.assertEqual(response.context["active_match_count"], 1)
-        self.assertEqual(len(response.context["active_matches"]), 1)
-        self.assertEqual(response.context["active_matches"][0].notice, newer)
+        self.assertEqual(response.context["active_match_count"], 2)
+        self.assertEqual(len(response.context["active_matches"]), 2)
+        self.assertIn(newer, [match.notice for match in response.context["active_matches"]])
 
     def test_profile_detail_deduplicates_display_without_deleting_matches(self):
         newer = Notice.objects.create(
@@ -93,8 +93,8 @@ class OpportunityDeduplicationTests(DashboardScopeTests):
         Match.objects.create(profile=self.profile, notice=newer, status=Match.Status.ACTIVE)
         response = self.client.get(reverse("profile_detail", args=[self.profile.pk]))
         self.assertEqual(response.context["matched_notice_count"], 2)
-        self.assertEqual(len(response.context["matches"]), 1)
-        self.assertEqual(response.context["matches"][0].notice, newer)
+        self.assertEqual(len(response.context["matches"]), 2)
+        self.assertIn(newer, [match.notice for match in response.context["matches"]])
         self.assertEqual(Match.objects.filter(profile=self.profile).count(), 2)
 
     def test_deadline_display_keeps_source_offset_and_never_assumes_utc(self):
@@ -120,7 +120,7 @@ class OpportunityQueryRegressionTests(DashboardScopeTests):
         response = self.client.get(reverse("dashboard"))
         self.assertEqual(response.context["active_match_count"], 2)
 
-    def test_same_day_tie_uses_stable_notice_id_not_ingestion_timestamp(self):
+    def test_same_agency_and_solicitation_do_not_merge_distinct_notice_ids(self):
         self.notice.source_updated_at = None
         self.notice.save(update_fields=["source_updated_at"])
         newer_id = Notice.objects.create(
@@ -143,8 +143,11 @@ class OpportunityQueryRegressionTests(DashboardScopeTests):
         Match.objects.create(profile=self.profile, notice=older_id, status=Match.Status.ACTIVE)
         response = self.client.get(reverse("dashboard"))
         selected = [m for m in response.context["active_matches"] if m.notice.solicitation_number == "DASH-SOL-1"]
-        self.assertEqual(len(selected), 1)
-        self.assertEqual(selected[0].notice, older_id)
+        self.assertEqual(len(selected), 3)
+        self.assertEqual(
+            {m.notice.sam_notice_id for m in selected},
+            {"DASHBOARD-1", "ZZZ-LATER-LOOKING", "AAA-STABLE"},
+        )
 
     def test_profile_count_is_grouped_before_the_display_limit(self):
         for index in range(105):
@@ -160,6 +163,8 @@ class OpportunityQueryRegressionTests(DashboardScopeTests):
         response = self.client.get(reverse("profile_detail", args=[self.profile.pk]))
         self.assertEqual(len(response.context["matches"]), 100)
         self.assertEqual(response.context["opportunity_count"], 106)
+        self.assertContains(response, "Currently matching this profile")
+        self.assertNotContains(response, "106 notices grouped into opportunities")
 
     def test_legacy_deadline_is_labelled_as_normalized_not_source_time(self):
         self.notice.deadline_text = ""
