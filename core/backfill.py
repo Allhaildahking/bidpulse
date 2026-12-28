@@ -2,16 +2,16 @@
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, prefetch_related_objects
 from django.utils import timezone
 
-from core.matching import evaluate_and_sync_match
+from core.matching import evaluate_and_sync_match, evaluate_profile_notice
 from core.models import ClientProfile, Match, Notice, ProfileBackfillRun
 
 
 MAX_BACKFILL_DAYS = 90
 MAX_MATCHES_PER_PROFILE = 500
-BACKFILL_BATCH_SIZE = 250
+BACKFILL_BATCH_SIZE = 1000
 
 
 @transaction.atomic
@@ -63,6 +63,11 @@ def run_profile_backfill(run, *, limit=MAX_MATCHES_PER_PROFILE, batch_size=BACKF
             posted_date__gte=run.posted_from,
             posted_date__lte=run.posted_to,
         )
+        # A NAICS filter is mandatory when set, so skip everything else in SQL.
+        # Older matches are re-checked separately when filters change.
+        naics = list(profile.filters.filter(filter_type="naics").values_list("value", flat=True))
+        if naics:
+            notices = notices.filter(naics_code__in=naics)
         if run.last_notice_posted_date and run.last_notice_pk:
             notices = notices.filter(
                 Q(posted_date__lt=run.last_notice_posted_date)
@@ -72,12 +77,20 @@ def run_profile_backfill(run, *, limit=MAX_MATCHES_PER_PROFILE, batch_size=BACKF
         created = 0
         evaluated = 0
         total_matches = Match.objects.filter(profile=profile, status=Match.Status.ACTIVE).count()
+        prefetch_related_objects([profile], "filters")
+        existing = {
+            match.notice_id: match
+            for match in Match.objects.filter(profile=profile, notice__in=batch).only("notice_id", "status")
+        }
         for notice in batch:
-            existing_match = Match.objects.filter(
-                profile=profile, notice=notice
-            ).only("status").first()
-            match, result = evaluate_and_sync_match(profile, notice, now=now)
+            existing_match = existing.get(notice.pk)
             evaluated += 1
+            # Most notices do not match; do not query the database for those.
+            if existing_match is None and not evaluate_profile_notice(profile, notice, now=now).matched:
+                run.last_notice_posted_date = notice.posted_date
+                run.last_notice_pk = notice.pk
+                continue
+            match, result = evaluate_and_sync_match(profile, notice, now=now, historical=True)
             if result.matched and match:
                 if existing_match is None:
                     created += 1

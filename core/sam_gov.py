@@ -10,24 +10,44 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from django.db import transaction
+from django.db import DataError, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
 from core.matching import evaluate_notice_against_active_profiles
-from core.models import IngestionRun, Notice, NoticeVersion, PollingState
+from core.models import ApiRequestBudget, IngestionRun, Notice, NoticeVersion, PollingState
+from core.notice_data import canonical_type, fingerprint, materially_changed, parse_deadline
 
 API_URL = "https://api.sam.gov/opportunities/v2/search"
-FEED_KEY = "sam_opportunities_p_o"
+# New key: adding combined notices (k) changes result pages, so old cursors are void.
+FEED_KEY = "sam_opportunities_p_o_k"
+DAILY_REQUEST_LIMIT = 6
 logger = logging.getLogger(__name__)
-
-MATERIAL_FIELDS = ("solicitationNumber", "title", "fullParentPathName", "type", "baseType",
-                   "postedDate", "responseDeadLine", "naicsCode", "active", "uiLink",
-                   "description", "setAside", "setAsideCode")
-
 
 class SamGovError(Exception):
     pass
+
+
+class SamGovBudgetError(SamGovError):
+    """Our own daily allowance is used up. Not a fault."""
+
+
+def requests_left(today=None):
+    today = today or timezone.now().date()
+    used = ApiRequestBudget.objects.filter(day=today).values_list("used", flat=True).first() or 0
+    return max(DAILY_REQUEST_LIMIT - used, 0)
+
+
+@transaction.atomic
+def _reserve_request():
+    """Count a request before sending it, so crashes and retries are included."""
+    today = timezone.now().date()
+    ApiRequestBudget.objects.get_or_create(day=today)
+    budget = ApiRequestBudget.objects.select_for_update().get(day=today)
+    if budget.used >= DAILY_REQUEST_LIMIT:
+        raise SamGovBudgetError(f"Daily SAM.gov request budget ({DAILY_REQUEST_LIMIT}) is used up.")
+    budget.used += 1
+    budget.save(update_fields=["used"])
 
 
 class SamGovRateLimitError(SamGovError):
@@ -62,26 +82,6 @@ def _parse_posted_date(value):
         return None
 
 
-def _parse_deadline(value):
-    if not value:
-        return None
-    raw = str(value).strip().replace("Z", "+00:00")
-    try:
-        parsed = parse_datetime(raw)
-    except (TypeError, ValueError, OverflowError):
-        parsed = None
-    if parsed is None:
-        for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%Y-%m-%d %H:%M:%S"):
-            try:
-                parsed = datetime.strptime(raw, fmt)
-                break
-            except ValueError:
-                pass
-    if parsed is None:
-        return None
-    return parsed.replace(tzinfo=dt_timezone.utc) if timezone.is_naive(parsed) else parsed
-
-
 def _safe_sam_url(value):
     """Accept only HTTPS URLs on SAM.gov domains for outbound email links."""
     if not value:
@@ -96,40 +96,23 @@ def _safe_sam_url(value):
     return str(value).strip()[:2048]
 
 
-def _material(payload):
-    return {key: payload.get(key) for key in MATERIAL_FIELDS}
-
-
-def _fingerprint(material):
-    raw = json.dumps(material, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
 def normalize_sam_notice(payload):
     notice_id = str(payload.get("noticeId") or "").strip()
     if not notice_id:
         raise SamGovError("SAM.gov record is missing noticeId.")
-    deadline = _parse_deadline(payload.get("responseDeadLine") or payload.get("responseDeadline"))
-    posted = _parse_posted_date(payload.get("postedDate"))
     deadline_raw = payload.get("responseDeadLine") or payload.get("responseDeadline")
+    deadline = parse_deadline(deadline_raw)
+    posted = _parse_posted_date(payload.get("postedDate"))
     posted_raw = payload.get("postedDate")
-    deadline_status = Notice.DeadlineStatus.MISSING if not deadline else Notice.DeadlineStatus.VALID
-    if (deadline_raw and not deadline) or (posted_raw and not posted):
+    deadline_status = Notice.DeadlineStatus.MISSING if not deadline.expires else Notice.DeadlineStatus.VALID
+    if deadline.invalid or (posted_raw and not posted):
         deadline_status = Notice.DeadlineStatus.INVALID
-    if deadline and posted and deadline.date() < posted:
+    if deadline.expires and posted and deadline.expires.date() < posted:
         deadline_status = Notice.DeadlineStatus.INVALID
 
     raw_active = payload.get("active", True)
     active = raw_active if isinstance(raw_active, bool) else str(raw_active).strip().casefold() not in {"false", "no", "0", "inactive"}
     raw_type = str(payload.get("type") or payload.get("baseType") or "").strip()
-    lowered = raw_type.casefold()
-    if "presolicitation" in lowered or "pre-solicitation" in lowered:
-        notice_type = "Presolicitation"
-    elif "solicitation" in lowered:
-        notice_type = "Solicitation"
-    else:
-        notice_type = raw_type
-
     # GSA identifies fullParentPathName as the complete L1.L2.L3 hierarchy;
     # department/subtier/office are deprecated response fields.
     agency = (payload.get("fullParentPathName") or payload.get("department") or payload.get("subtier") or "").strip()
@@ -138,38 +121,64 @@ def normalize_sam_notice(payload):
         "solicitation_number": str(payload.get("solicitationNumber") or "")[:128],
         "title": str(payload.get("title") or "").strip(),
         "agency_name": agency[:512],
-        "notice_type": notice_type[:32],
+        "notice_type": canonical_type(raw_type),
         "base_type": str(payload.get("baseType") or "")[:64],
         "posted_date": posted,
-        "response_deadline": deadline,
+        "response_deadline": deadline.expires,
+        "urgent_deadline": deadline.urgent,
+        "deadline_text": deadline.text,
         "naics_code": str(payload.get("naicsCode") or "")[:16],
         "is_active": active,
         "ui_link": _safe_sam_url(payload.get("uiLink")),
         "description_url": _safe_sam_url(payload.get("description")),
-        "set_aside": str(payload.get("setAside") or "")[:128],
-        "set_aside_code": str(payload.get("setAsideCode") or "")[:32],
+        "set_aside": str(payload.get("typeOfSetAsideDescription") or payload.get("setAside") or "")[:128],
+        "set_aside_code": str(payload.get("typeOfSetAside") or payload.get("setAsideCode") or "")[:32],
         "deadline_status": deadline_status,
         "latest_payload": payload,
         "last_seen_at": timezone.now(),
     }
 
 
+# The API often leaves these out; keep what the daily file already provided.
+KEEP_IF_EMPTY = (
+    "title", "notice_type", "posted_date", "solicitation_number", "agency_name",
+    "naics_code", "set_aside", "set_aside_code",
+)
+DEADLINE_FIELDS = ("response_deadline", "urgent_deadline", "deadline_text", "deadline_status")
+
+
+def keep_known_values(values, notice):
+    """A blank from either source never erases something already stored."""
+    for field in KEEP_IF_EMPTY:
+        values[field] = values[field] or getattr(notice, field)
+    if not values["deadline_text"] and notice.response_deadline:
+        for field in DEADLINE_FIELDS:
+            values[field] = getattr(notice, field)
+
+
 @transaction.atomic
 def upsert_sam_notice(payload):
     values = normalize_sam_notice(payload)
+    values["api_seen_at"] = values["last_seen_at"]
     notice, created = Notice.objects.select_for_update().get_or_create(
         sam_notice_id=values["sam_notice_id"], defaults=values
     )
+    changed = created
     if not created:
+        keep_known_values(values, notice)
+        old = {field: getattr(notice, field) for field in values}
+        changed = materially_changed(old, values)
+        # "description" is not in values: the API only sends a link to it.
         for field, value in values.items():
             setattr(notice, field, value)
         notice.save()
 
-    material = _material(payload)
-    NoticeVersion.objects.get_or_create(
-        notice=notice, fingerprint=_fingerprint(material),
-        defaults={"material_data": material, "raw_payload": payload},
-    )
+    if changed:
+        current = {**values, "description": notice.description}
+        NoticeVersion.objects.get_or_create(
+            notice=notice, fingerprint=fingerprint(current),
+            defaults={"material_data": {"source": "api"}, "raw_payload": payload},
+        )
     evaluate_notice_against_active_profiles(notice)
     return notice, created
 
@@ -179,15 +188,16 @@ def _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=urlopen):
         "api_key": api_key,
         "postedFrom": posted_from.strftime("%m/%d/%Y"),
         "postedTo": posted_to.strftime("%m/%d/%Y"),
-        "ptype": "p,o",
+        "ptype": ["p", "o", "k"],
         "limit": limit,
         "offset": offset,
     }
     request = Request(
-        f"{API_URL}?{urlencode(params)}",
+        f"{API_URL}?{urlencode(params, doseq=True)}",
         headers={"Accept": "application/json", "User-Agent": "Brassfern/1.0"},
     )
     for attempt in range(2):
+        _reserve_request()
         started = time.monotonic()
         logger.info(
             "sam_request_start offset=%s limit=%s attempt=%s window=%s..%s",
@@ -245,6 +255,17 @@ def _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=urlopen):
     return data
 
 
+def _next_utc_time(hour):
+    now = timezone.now()
+    at = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    return at if at > now else at + timedelta(days=1)
+
+
+def _next_poll_after(completed):
+    """One fresh sweep a day at 18:00 UTC; unfinished sweeps continue soon."""
+    return _next_utc_time(18) if completed else timezone.now() + timedelta(minutes=5)
+
+
 def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, limit=250, max_pages=1, max_seconds=240, opener=urlopen, sleep=time.sleep, resume=True):
     """Fetch a bounded window; max_pages is deliberate protection for limited daily API quotas."""
     api_key = api_key or os.environ.get("SAM_API_KEY")
@@ -283,10 +304,17 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
                 "initial_backfill_complete", "catchup_required", "updated_at",
             ])
         if same_window and state.window_page_size is not None and state.window_page_size != limit:
-            raise SamGovError(
-                f"This window is saved with page size {state.window_page_size}; "
-                f"resume with the same page size instead of {limit}."
-            )
+            saved_page_size = state.window_page_size
+            if saved_page_size < 1:
+                raise SamGovError("The saved SAM.gov page size is invalid; refusing to resume.")
+            # Preserve the count of records already covered by the old cursor.
+            # Floor division deliberately replays any overlapping records rather
+            # than skipping records when the new page size does not divide evenly.
+            state.next_offset = (state.next_offset * saved_page_size) // limit
+            state.window_page_size = limit
+            state.save(update_fields=[
+                "next_offset", "window_page_size", "updated_at",
+            ])
         # Recover hard-killed workers; the command budget is at most five minutes.
         stale_before = lease_now - timedelta(minutes=30)
         IngestionRun.objects.filter(feed_key=FEED_KEY, status=IngestionRun.Status.RUNNING, started_at__lt=stale_before).update(
@@ -294,7 +322,7 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             error_detail="Recovered stale run after its worker stopped before finalizing.",
         )
         state.last_attempt_at = lease_now
-        state.lease_expires_at = lease_now + timedelta(minutes=10)
+        state.lease_expires_at = lease_now + timedelta(minutes=30)
         state.save(update_fields=["last_attempt_at", "lease_expires_at", "updated_at"])
 
     if same_window:
@@ -320,7 +348,8 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
     try:
         for page_index in range(max_pages):
             if time.monotonic() >= deadline:
-                raise SamGovError("Ingestion execution budget exhausted before the next page; checkpoint retained.")
+                logger.info("sam_time_budget_reached next_offset=%s", offset)
+                break
             logger.info("sam_page_start page=%s offset=%s", page_index + 1, offset)
             data = _fetch_page(api_key, posted_from, posted_to, offset, limit, opener=opener)
             run.pages_fetched += 1
@@ -330,26 +359,26 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             if not records:
                 break
             processed_count = 0
+            skipped = 0
+            # A fetched page is always finished: it already cost a request, and
+            # abandoning it would repeat the same page forever.
             for record_index, payload in enumerate(records, start=1):
-                if time.monotonic() >= deadline:
-                    # SAM.gov offset is a page index, not a record index. Keep
-                    # this page as the checkpoint and replay it safely; notice upserts
-                    # are idempotent, so already-processed records are harmless.
-                    state.next_offset = offset
-                    state.save(update_fields=["next_offset", "updated_at"])
-                    raise SamGovError(
-                        f"Ingestion budget exhausted after {processed_count}/{len(records)} "
-                        f"records; page {state.next_offset} retained for safe replay."
-                    )
-                notice_id = str(payload.get("noticeId") or "")
-                if not notice_id:
-                    raise SamGovError("A returned record did not include noticeId; refusing to silently skip it.")
+                notice_id = str(payload.get("noticeId") or "").strip() if isinstance(payload, dict) else ""
+                if not notice_id or len(notice_id) > 64:
+                    skipped += 1
+                    logger.warning("sam_record_skipped reason=no_usable_id offset=%s record=%s", offset, record_index)
+                    continue
                 if notice_id in seen_ids:
                     processed_count += 1
                     continue
                 seen_ids.add(notice_id)
                 record_started = time.monotonic()
-                _, created = upsert_sam_notice(payload)
+                try:
+                    _, created = upsert_sam_notice(payload)
+                except (ValueError, TypeError, AttributeError, DataError):
+                    skipped += 1
+                    logger.exception("sam_record_skipped notice_id=%s", notice_id)
+                    continue
                 if created:
                     run.notices_created += 1
                 else:
@@ -364,6 +393,8 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
                         int((time.monotonic() - record_started) * 1000),
                         int((time.monotonic() - (deadline - max_seconds)) * 1000),
                     )
+            if skipped:
+                run.error_detail += f"Skipped {skipped} unusable record(s) on page {offset}. "
             # GSA defines offset as a zero-based page index. Advance one
             # page regardless of the number of records returned.
             offset += 1
@@ -394,15 +425,22 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             state.last_success_at = timezone.now()
             state.failure_count = 0
             state.last_error = ""
-        # Keep the historical 90-day catch-up moving; return to a 30-minute cadence once complete.
-        poll_interval = 5 if not state.initial_backfill_complete else 30
-        state.next_poll_at = timezone.now() + timedelta(minutes=poll_interval)
+        state.next_poll_at = _next_poll_after(completed)
         state.lease_expires_at = None
         state.save(update_fields=[
             "last_success_at", "failure_count", "last_error", "next_poll_at",
             "lease_expires_at", "window_posted_from", "window_posted_to",
             "next_offset", "window_page_size", "initial_backfill_complete", "catchup_required", "updated_at",
         ])
+        return run
+    except SamGovBudgetError as exc:
+        run.status = IngestionRun.Status.PARTIAL
+        run.error_detail = str(exc)
+        run.completed_at = timezone.now()
+        run.save()
+        state.lease_expires_at = None
+        state.next_poll_at = _next_utc_time(0)
+        state.save(update_fields=["lease_expires_at", "next_poll_at", "updated_at"])
         return run
     except Exception as exc:
         run.status = IngestionRun.Status.FAILED if run.records_seen == 0 else IngestionRun.Status.PARTIAL
@@ -415,8 +453,8 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
         if isinstance(exc, SamGovRateLimitError):
             state.next_poll_at = exc.retry_at
         else:
-            retry_minutes = 5 if not state.initial_backfill_complete else 30
-            state.next_poll_at = timezone.now() + timedelta(minutes=retry_minutes)
+            # Every attempt costs a request, so do not retry in a tight loop.
+            state.next_poll_at = timezone.now() + timedelta(hours=2)
         state.save(update_fields=[
             "failure_count", "last_error", "lease_expires_at", "next_poll_at", "updated_at"
         ])

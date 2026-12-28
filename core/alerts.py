@@ -102,14 +102,20 @@ def _match_is_current(match, now):
 
 
 def _urgent_deadline_eligible(match, now):
-    deadline = match.notice.response_deadline
-    return deadline is not None and now < deadline <= now + timedelta(hours=48)
+    if match.digest_only:
+        return False
+    notice = match.notice
+    expires = notice.response_deadline
+    # Without a stated timezone, warn against the earliest possible deadline.
+    warn_from = notice.urgent_deadline or expires
+    return expires is not None and now < expires and warn_from <= now + timedelta(hours=48)
 
 
 def _profile_matches(profile, now):
     return Match.objects.filter(
         profile=profile,
         status=Match.Status.ACTIVE,
+        alerts_suppressed=False,
         notice__is_active=True,
     ).filter(
         Q(notice__response_deadline__isnull=True)
@@ -304,6 +310,7 @@ def _email_content(alert):
         ):
             link = "https://sam.gov/search/"
         deadline = timezone.localtime(notice.response_deadline, ZoneInfo(alert.profile.user.timezone or "America/New_York")).strftime("%Y-%m-%d %H:%M %Z") if notice.response_deadline else "Not provided"
+        deadline = notice.source_deadline_label or deadline
         agency = notice.agency_name or "Agency not listed"
         rows.append(
             "<li><a href=\"" + html.escape(link, quote=True) + "\">" + html.escape(title) +

@@ -1,6 +1,6 @@
 # Brassfern
 
-Brassfern is a procurement-intelligence platform for consultants and small contractors. It monitors SAM.gov solicitation and presolicitation notices, matches opportunities against saved client profiles, and delivers email alerts.
+Brassfern is a procurement-intelligence platform for consultants and small contractors. It monitors SAM.gov solicitation, presolicitation and combined synopsis/solicitation notices, matches opportunities against saved client profiles, and delivers email alerts.
 
 The GitHub repository and Django package retain their original technical identifiers (bidpulse) to avoid breaking deployment configuration. The customer-facing product name is Brassfern.
 
@@ -57,13 +57,12 @@ Never commit secrets or paste them into source files.
 
 ## SAM.gov ingestion
 
-The ingestion worker uses the official SAM.gov Opportunities Public API v2 and limits results to solicitations and presolicitations. Historical loading is resumable and bounded; the cursor is preserved when SAM.gov returns a rate-limit response. The worker honors the provider's Retry-After value rather than forcing requests through a quota window.
+Two sources feed the same notices, matched by SAM.gov notice ID:
 
-Run a controlled local cycle with:
+- **Daily file** (`python manage.py import_sam_csv`): the public Contract Opportunities CSV. It provides 90 days of history, daily catch-up and description text. It never deletes or withdraws anything, and the first successful import sends no alerts. Matches found in stored history (new or edited profiles) go into the daily summary, not separate urgent emails. Its workflow is manual until SAM.gov's terms for scheduled downloads are confirmed.
+- **Public API v2**: new notices from the last two days only, at most 6 requests per UTC day including retries. A retry-after response from SAM.gov is honored.
 
-   python manage.py bidpulse_cycle
-
-Production ingestion is managed by GitHub Actions. Do not reset the production cursor or run an unbounded backfill to work around provider limits.
+Deadlines without a timezone are shown as SAM.gov wrote them, expire at the latest possible moment and trigger urgent warnings at the earliest.
 
 ## Email configuration
 
