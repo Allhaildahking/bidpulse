@@ -1,37 +1,49 @@
-"""Presentation helpers for grouping SAM.gov notices into opportunities."""
-import unicodedata
-from datetime import date
+"""Database-side grouping of matched SAM.gov notices into opportunities."""
+from django.db.models import Case, F, Value, When, Window
+from django.db.models.functions import Lower, Trim, Concat
+from django.db.models.functions.window import RowNumber
 
 
-def _normalized(value):
-    value = unicodedata.normalize("NFKC", value or "")
-    return " ".join(value.split()).casefold()
+def latest_opportunity_queryset(matches):
+    """Return one deterministic representative notice per profile/opportunity.
 
-
-def _identity(match):
-    notice = match.notice
-    solicitation = _normalized(notice.solicitation_number)
-    agency = _normalized(notice.agency_name)
-    if solicitation and agency:
-        return (match.profile_id, agency, solicitation)
-    return (match.profile_id, "notice", _normalized(notice.sam_notice_id))
-
-
-def _recency(match):
-    notice = match.notice
-    return (
-        notice.posted_date or date.min,
-        notice.source_updated_at or notice.updated_at,
-        notice.pk,
+    SAM.gov's public search feed does not document a source modification timestamp.
+    Prefer the source timestamp if a future/alternate source supplies one, then the
+    posted date. Stable notice-id and row-id tie-breakers prevent polling order from
+    changing the representative when source timestamps are unavailable.
+    """
+    matches = matches.annotate(
+        _agency_key=Lower(Trim("notice__agency_name")),
+        _solicitation_key=Lower(Trim("notice__solicitation_number")),
+    ).annotate(
+        _opportunity_key=Case(
+            When(
+                _agency_key="",
+                then=Concat(Value("notice:"), F("notice__sam_notice_id")),
+            ),
+            When(
+                _solicitation_key="",
+                then=Concat(Value("notice:"), F("notice__sam_notice_id")),
+            ),
+            default=Concat(
+                F("_agency_key"), Value("::"), F("_solicitation_key")
+            ),
+        )
+    ).annotate(
+        _opportunity_rank=Window(
+            expression=RowNumber(),
+            partition_by=[F("profile_id"), F("_opportunity_key")],
+            order_by=[
+                F("notice__posted_date").desc(nulls_last=True),
+                F("notice__source_updated_at").desc(nulls_last=True),
+                F("notice__sam_notice_id").asc(),
+                F("pk").asc(),
+            ],
+        )
     )
-
-
-def latest_opportunity_matches(matches):
-    """Return the newest notice per profile/agency/solicitation, retaining stored history."""
-    newest = {}
-    for match in matches:
-        key = _identity(match)
-        current = newest.get(key)
-        if current is None or _recency(match) > _recency(current):
-            newest[key] = match
-    return sorted(newest.values(), key=_recency, reverse=True)
+    return matches.filter(_opportunity_rank=1).order_by(
+        F("notice__posted_date").desc(nulls_last=True),
+        F("notice__source_updated_at").desc(nulls_last=True),
+        "notice__sam_notice_id",
+        "pk",
+    )
