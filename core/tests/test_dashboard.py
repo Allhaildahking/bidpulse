@@ -163,8 +163,19 @@ class OpportunityQueryRegressionTests(DashboardScopeTests):
 
     def test_legacy_deadline_is_labelled_as_normalized_not_source_time(self):
         self.notice.deadline_text = ""
-        self.notice.response_deadline = timezone.datetime(
-            2027, 1, 7, 18, 0, tzinfo=timezone.utc
-        )
+        self.notice.response_deadline = timezone.now()
         self.assertIn("UTC-normalized", self.notice.deadline_display)
         self.assertIn("original source timezone unavailable", self.notice.deadline_display)
+
+    def test_agency_and_solicitation_case_variants_group_together(self):
+        variant = Notice.objects.create(
+            sam_notice_id="DASHBOARD-CASE-VARIANT",
+            title="Case variant",
+            notice_type="Solicitation",
+            solicitation_number=" dash-sol-1 ",
+            agency_name="dept of defense.army",
+            posted_date=self.notice.posted_date,
+        )
+        Match.objects.create(profile=self.profile, notice=variant, status=Match.Status.ACTIVE)
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.context["active_match_count"], 1)
