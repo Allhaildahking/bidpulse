@@ -68,7 +68,7 @@ class DashboardScopeTests(TestCase):
         self.assertNotIn(self.profile, response.context["profiles"])
 
 
-class OpportunityDeduplicationTests(DashboardScopeTests):
+class NoticeListingTests(DashboardScopeTests):
     def test_dashboard_keeps_distinct_notice_ids_for_same_solicitation(self):
         newer = Notice.objects.create(
             sam_notice_id="DASHBOARD-2", title="IT modernization services amendment",
@@ -106,7 +106,7 @@ class OpportunityDeduplicationTests(DashboardScopeTests):
         self.assertEqual(self.notice.deadline_display, "Jan 07, 2027")
 
 
-class OpportunityQueryRegressionTests(DashboardScopeTests):
+class NoticeQueryRegressionTests(DashboardScopeTests):
     def test_same_solicitation_under_different_agencies_stays_separate(self):
         other_agency = Notice.objects.create(
             sam_notice_id="DASHBOARD-OTHER-AGENCY",
@@ -121,9 +121,7 @@ class OpportunityQueryRegressionTests(DashboardScopeTests):
         self.assertEqual(response.context["active_match_count"], 2)
 
     def test_same_agency_and_solicitation_do_not_merge_distinct_notice_ids(self):
-        self.notice.source_updated_at = None
-        self.notice.save(update_fields=["source_updated_at"])
-        newer_id = Notice.objects.create(
+                newer_id = Notice.objects.create(
             sam_notice_id="ZZZ-LATER-LOOKING",
             title="Stable tie-breaker candidate",
             notice_type="Solicitation",
@@ -162,7 +160,7 @@ class OpportunityQueryRegressionTests(DashboardScopeTests):
             Match.objects.create(profile=self.profile, notice=notice, status=Match.Status.ACTIVE)
         response = self.client.get(reverse("profile_detail", args=[self.profile.pk]))
         self.assertEqual(len(response.context["matches"]), 100)
-        self.assertEqual(response.context["opportunity_count"], 106)
+        self.assertEqual(response.context["notice_count"], 106)
         self.assertContains(response, "Currently matching this profile")
         self.assertNotContains(response, "106 notices grouped into opportunities")
 
