@@ -51,6 +51,9 @@ class ProfileFilterForm(forms.ModelForm):
     def __init__(self, *args, profile=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.profile = profile or getattr(self.instance, "profile", None)
+        # Model validation compares the two deadline bounds, so it needs the profile.
+        if profile:
+            self.instance.profile = profile
 
     def clean_value(self):
         value = " ".join(self.cleaned_data["value"].split())
