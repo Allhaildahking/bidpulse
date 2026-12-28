@@ -15,7 +15,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_http_methods
 
 from core.backfill import queue_profile_backfill
-from core.opportunities import latest_opportunity_queryset
+from core.opportunities import ordered_notice_matches_queryset
 from core.forms import AccountSettingsForm, ClientProfileForm, ProfileFilterForm, SignUpForm
 from core.models import Alert, ClientProfile, Match, Notice, ProfileBackfillRun, Subscription
 
@@ -51,7 +51,7 @@ def dashboard(request):
     active_match_queryset = Match.objects.filter(
         profile__in=active_profiles, status=Match.Status.ACTIVE
     ).select_related("profile", "notice")
-    unique_active_matches = latest_opportunity_queryset(active_match_queryset)
+    unique_active_matches = ordered_notice_matches_queryset(active_match_queryset)
     active_matches = unique_active_matches[:25]
     subscription = request.user.subscriptions.filter(
         status__in=[Subscription.Status.TRIALING, Subscription.Status.ACTIVE]
@@ -120,7 +120,7 @@ def profile_detail(request, profile_id):
     active_match_queryset = Match.objects.filter(
         profile=profile, status=Match.Status.ACTIVE
     ).select_related("notice")
-    unique_matches = latest_opportunity_queryset(active_match_queryset)
+    unique_matches = ordered_notice_matches_queryset(active_match_queryset)
     matches = unique_matches[:100]
     backfill = profile.backfill_runs.first()
     last_successful_backfill = profile.backfill_runs.filter(
@@ -129,7 +129,7 @@ def profile_detail(request, profile_id):
     return render(request, "core/profile_detail.html", {
         "profile": profile, "filter_form": filter_form, "matches": matches,
         "matched_notice_count": active_match_queryset.count(),
-        "opportunity_count": unique_matches.count(), "backfill": backfill,
+        "notice_count": unique_matches.count(), "backfill": backfill,
         "last_successful_backfill": last_successful_backfill,
     })
 
