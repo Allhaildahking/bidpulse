@@ -98,40 +98,33 @@ class SamGovIngestionTests(TestCase):
         self.assertEqual(run.records_seen, 3)
         self.assertEqual(run.notices_created, 3)
         self.assertEqual(Notice.objects.count(), 3)
-        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o_k")
         self.assertGreaterEqual(state.next_poll_at, timezone.now())
         self.assertIsNone(state.window_page_size)
-        self.assertLessEqual(
-            state.next_poll_at,
-            timezone.now() + __import__("datetime").timedelta(minutes=5, seconds=1),
-        )
+        self.assertEqual(state.next_poll_at.hour, 18)  # one fresh sweep a day
 
-    def test_budget_exhaustion_retains_current_page_for_replay(self):
+    def test_fetched_page_is_finished_even_when_time_runs_out(self):
         page = {
-            "totalRecords": 2,
+            "totalRecords": 4,
             "opportunitiesData": [sample_payload("SAM-1"), sample_payload("SAM-2")],
         }
-        with patch("core.sam_gov._fetch_page", return_value=page), patch(
-            "core.sam_gov.time.monotonic", side_effect=[0, 1, 2, 3, 31]
+        with patch("core.sam_gov._fetch_page", return_value=page) as fetch, patch(
+            "core.sam_gov.time.monotonic", side_effect=[0, 1] + [31] * 20
         ):
-            with self.assertRaisesRegex(SamGovError, "page 0 retained for safe replay"):
-                ingest_opportunities(
-                    date(2026, 12, 20), date(2026, 12, 21),
-                    api_key="test-key", limit=2, max_pages=1, max_seconds=30,
-                )
-        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
-        self.assertEqual(state.next_offset, 0)
-        self.assertEqual(state.window_page_size, 2)
-        self.assertEqual(Notice.objects.count(), 1)
-        run = IngestionRun.objects.latest("started_at")
-        self.assertEqual(run.records_seen, 1)
+            run = ingest_opportunities(
+                date(2026, 12, 20), date(2026, 12, 21),
+                api_key="test-key", limit=2, max_pages=2, max_seconds=30,
+            )
+        self.assertEqual(fetch.call_count, 1)
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o_k")
+        self.assertEqual(state.next_offset, 1)
+        self.assertEqual(Notice.objects.count(), 2)
         self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
-
 
     def test_legacy_nonzero_cursor_restarts_window_from_page_zero(self):
         posted_from, posted_to = date(2026, 12, 20), date(2026, 12, 21)
         PollingState.objects.create(
-            feed_key="sam_opportunities_p_o",
+            feed_key="sam_opportunities_p_o_k",
             window_posted_from=posted_from,
             window_posted_to=posted_to,
             next_offset=20,
@@ -145,7 +138,7 @@ class SamGovIngestionTests(TestCase):
             )
         self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
         self.assertEqual(fetch.call_args.args[3], 0)
-        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o_k")
         self.assertEqual(state.next_offset, 1)
         self.assertEqual(state.window_page_size, 1)
         self.assertFalse(state.initial_backfill_complete)
@@ -165,7 +158,7 @@ class SamGovIngestionTests(TestCase):
         posted_from, posted_to = date(2026, 12, 20), date(2026, 12, 21)
         page = {"totalRecords": 4, "opportunitiesData": [sample_payload("SIZE-1")]}
         PollingState.objects.create(
-            feed_key="sam_opportunities_p_o",
+            feed_key="sam_opportunities_p_o_k",
             window_posted_from=posted_from,
             window_posted_to=posted_to,
             next_offset=1,
@@ -177,7 +170,7 @@ class SamGovIngestionTests(TestCase):
             )
         self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
         self.assertEqual(fetch.call_args.args[3], 2)
-        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o_k")
         self.assertEqual(state.next_offset, 3)
         self.assertEqual(state.window_page_size, 1)
         self.assertIsNone(state.lease_expires_at)
@@ -185,7 +178,7 @@ class SamGovIngestionTests(TestCase):
     def test_scheduled_page_size_20_converts_saved_size_10_offset_1_to_page_zero(self):
         posted_from, posted_to = date(2026, 9, 25), date(2026, 12, 23)
         PollingState.objects.create(
-            feed_key="sam_opportunities_p_o",
+            feed_key="sam_opportunities_p_o_k",
             window_posted_from=posted_from,
             window_posted_to=posted_to,
             next_offset=1,
@@ -204,7 +197,7 @@ class SamGovIngestionTests(TestCase):
         self.assertEqual(run.status, IngestionRun.Status.PARTIAL)
         self.assertEqual(fetch.call_args.args[3], 0)
         self.assertEqual(fetch.call_args.args[4], 20)
-        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o_k")
         self.assertEqual(state.next_offset, 1)
         self.assertEqual(state.window_page_size, 20)
         self.assertEqual(Notice.objects.count(), 20)
@@ -216,21 +209,25 @@ class SamGovIngestionTests(TestCase):
             "totalRecords": 2,
             "opportunitiesData": [sample_payload("REPLAY-1"), sample_payload("REPLAY-2")],
         }
+        from core.sam_gov import upsert_sam_notice
+
+        def fail_on_second(payload):
+            if payload["noticeId"] == "REPLAY-2":
+                raise SamGovError("boom")
+            return upsert_sam_notice(payload)
+
         with patch("core.sam_gov._fetch_page", return_value=page), patch(
-            "core.sam_gov.time.monotonic", side_effect=[0, 1, 2, 3, 31]
+            "core.sam_gov.upsert_sam_notice", side_effect=fail_on_second
         ):
-            with self.assertRaisesRegex(SamGovError, "page 0 retained for safe replay"):
+            with self.assertRaisesRegex(SamGovError, "boom"):
                 ingest_opportunities(
-                    posted_from, posted_to, api_key="test-key", limit=2,
-                    max_pages=1, max_seconds=30,
+                    posted_from, posted_to, api_key="test-key", limit=2, max_pages=1,
                 )
-        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o_k")
         self.assertEqual(state.next_offset, 0)
         self.assertEqual(Notice.objects.count(), 1)
 
-        with patch("core.sam_gov._fetch_page", return_value=page), patch(
-            "core.sam_gov.time.monotonic", return_value=0
-        ):
+        with patch("core.sam_gov._fetch_page", return_value=page):
             resumed = ingest_opportunities(
                 posted_from, posted_to, api_key="test-key", limit=2,
                 max_pages=1, max_seconds=30,
@@ -286,7 +283,7 @@ class SamGovIngestionTests(TestCase):
                 opener=rate_limited,
             )
 
-        state = PollingState.objects.get(feed_key="sam_opportunities_p_o")
+        state = PollingState.objects.get(feed_key="sam_opportunities_p_o_k")
         self.assertGreaterEqual(state.next_poll_at, retry_at)
         self.assertIsNone(state.lease_expires_at)
         self.assertEqual(state.next_offset, 0)
@@ -316,7 +313,7 @@ class SamGovSecurityTests(TestCase):
 
     def test_active_ingestion_lease_prevents_overlapping_poll(self):
         PollingState.objects.create(
-            feed_key="sam_opportunities_p_o",
+            feed_key="sam_opportunities_p_o_k",
             lease_expires_at=timezone.now() + __import__("datetime").timedelta(minutes=5),
         )
         with self.assertRaisesRegex(SamGovError, "already running"):

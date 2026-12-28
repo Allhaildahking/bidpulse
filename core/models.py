@@ -5,6 +5,8 @@ from django.db.models import Q
 from django.db.models.functions import Lower
 from django.core.exceptions import ValidationError
 from django.utils import timezone
+
+from core.notice_data import timezone_stated
 from django.utils.dateparse import parse_date
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import re
@@ -250,6 +252,10 @@ class Notice(models.Model):
     ui_link = models.URLField(max_length=2048, blank=True)
     description_url = models.URLField(max_length=2048, blank=True)
     set_aside = models.CharField(max_length=128, blank=True)
+    description = models.TextField(blank=True, db_default="")
+    deadline_text = models.CharField(max_length=64, blank=True, db_default="")
+    urgent_deadline = models.DateTimeField(null=True, blank=True)
+    api_seen_at = models.DateTimeField(null=True, blank=True)
     set_aside_code = models.CharField(max_length=32, blank=True)
     deadline_status = models.CharField(
         max_length=12, choices=DeadlineStatus.choices, default=DeadlineStatus.UNKNOWN
@@ -271,6 +277,23 @@ class Notice(models.Model):
 
     def __str__(self):
         return f"{self.sam_notice_id}: {self.title[:80]}"
+
+    @property
+    def source_deadline_label(self):
+        """The source's own wording when it gave no timezone, otherwise empty."""
+        if self.deadline_date_only:
+            return self.deadline_text
+        if self.deadline_timezone_missing:
+            return f"{self.deadline_text.replace('T', ' ')} (timezone not stated)"
+        return ""
+
+    @property
+    def deadline_timezone_missing(self):
+        return len(self.deadline_text) > 10 and not timezone_stated(self.deadline_text)
+
+    @property
+    def deadline_date_only(self):
+        return len(self.deadline_text) == 10
 
 
 class NoticeVersion(models.Model):
@@ -303,6 +326,8 @@ class Match(models.Model):
     notice = models.ForeignKey(Notice, on_delete=models.PROTECT, related_name="matches")
     status = models.CharField(max_length=24, choices=Status.choices, default=Status.ACTIVE)
     matched_at = models.DateTimeField(default=timezone.now)
+    # History found by the first file import: shown on the dashboard, never emailed.
+    alerts_suppressed = models.BooleanField(default=False, db_default=False)
     last_evaluated_at = models.DateTimeField(default=timezone.now)
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
@@ -372,7 +397,7 @@ class IngestionRun(models.Model):
         PARTIAL = "partial", "Partial"
         FAILED = "failed", "Failed"
 
-    feed_key = models.CharField(max_length=64, default="sam_opportunities_p_o")
+    feed_key = models.CharField(max_length=64, default="sam_opportunities_p_o_k")
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.RUNNING)
     posted_from = models.DateField()
     posted_to = models.DateField()
@@ -449,3 +474,12 @@ class RateLimitBucket(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["updated_at"], name="core_rlb_updated_idx")]
+
+
+class ApiRequestBudget(models.Model):
+    """SAM.gov requests used per UTC day, shared by every worker."""
+    day = models.DateField(unique=True)
+    used = models.PositiveIntegerField(default=0)
+
+    def __str__(self):
+        return f"{self.day}: {self.used}"

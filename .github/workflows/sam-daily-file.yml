@@ -1,0 +1,46 @@
+name: Brassfern SAM.gov daily file
+
+# Manual only until SAM.gov's terms for scheduled downloads are confirmed.
+# To run daily afterwards, add under "on:":
+#   schedule:
+#     - cron: "17 5 * * *"
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: brassfern-daily-file
+  cancel-in-progress: false
+
+jobs:
+  import:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DATABASE_SSL_REQUIRE: "true"
+    steps:
+      - name: Check out trusted main-branch code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Apply database migrations
+        run: python manage.py migrate --noinput
+
+      - name: Import the daily file
+        run: python manage.py import_sam_csv

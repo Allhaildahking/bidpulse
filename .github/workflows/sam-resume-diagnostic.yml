@@ -46,7 +46,7 @@ jobs:
 
       - name: Seed a persisted resume cursor at offset 1
         run: |
-          python manage.py shell -c 'from datetime import timedelta; from django.utils import timezone; from core.models import PollingState; today=timezone.now().date(); state,_=PollingState.objects.get_or_create(feed_key="sam_opportunities_p_o"); state.window_posted_from=today-timedelta(days=89); state.window_posted_to=today; state.next_offset=1; state.next_poll_at=timezone.now(); state.save(); print(f"ISOLATED_CURSOR_SEEDED offset={state.next_offset} window={state.window_posted_from}..{state.window_posted_to}")'
+          python manage.py shell -c 'from datetime import timedelta; from django.utils import timezone; from core.models import PollingState; today=timezone.now().date(); state,_=PollingState.objects.get_or_create(feed_key="sam_opportunities_p_o_k"); state.window_posted_from=today-timedelta(days=89); state.window_posted_to=today; state.next_offset=1; state.next_poll_at=timezone.now(); state.save(); print(f"ISOLATED_CURSOR_SEEDED offset={state.next_offset} window={state.window_posted_from}..{state.window_posted_to}")'
 
       - name: Resume one real SAM.gov page from offset 1
         run: |
@@ -54,4 +54,4 @@ jobs:
 
       - name: Verify the isolated cursor advanced beyond offset 1
         run: |
-          python manage.py shell -c 'from core.models import PollingState; state=PollingState.objects.get(feed_key="sam_opportunities_p_o"); print(f"ISOLATED_CURSOR_AFTER offset={state.next_offset}"); assert state.next_offset >= 2, f"Expected cursor >= 2 after processing offset 1, got {state.next_offset}"'
+          python manage.py shell -c 'from core.models import PollingState; state=PollingState.objects.get(feed_key="sam_opportunities_p_o_k"); print(f"ISOLATED_CURSOR_AFTER offset={state.next_offset}"); assert state.next_offset >= 2, f"Expected cursor >= 2 after processing offset 1, got {state.next_offset}"'
