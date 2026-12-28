@@ -121,7 +121,7 @@ class NoticeQueryRegressionTests(DashboardScopeTests):
         self.assertEqual(response.context["active_match_count"], 2)
 
     def test_same_agency_and_solicitation_do_not_merge_distinct_notice_ids(self):
-                newer_id = Notice.objects.create(
+        newer_id = Notice.objects.create(
             sam_notice_id="ZZZ-LATER-LOOKING",
             title="Stable tie-breaker candidate",
             notice_type="Solicitation",
