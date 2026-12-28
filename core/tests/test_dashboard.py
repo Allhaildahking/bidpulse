@@ -20,6 +20,9 @@ class DashboardScopeTests(TestCase):
             sam_notice_id="DASHBOARD-1",
             title="IT modernization services",
             notice_type="Solicitation",
+            solicitation_number="DASH-SOL-1",
+            agency_name="DEPT OF DEFENSE.ARMY",
+            posted_date=timezone.now().date(),
             ui_link="https://sam.gov/opp/dashboard-example/view",
         )
         self.match = Match.objects.create(
@@ -61,3 +64,41 @@ class DashboardScopeTests(TestCase):
         self.assertEqual(response.context["active_match_count"], 0)
         self.assertEqual(response.context["pending_alerts"], 0)
         self.assertNotIn(self.profile, response.context["profiles"])
+
+
+class OpportunityDeduplicationTests(DashboardScopeTests):
+    def test_dashboard_shows_newest_notice_for_same_solicitation(self):
+        newer = Notice.objects.create(
+            sam_notice_id="DASHBOARD-2", title="IT modernization services amendment",
+            notice_type="Solicitation", solicitation_number="DASH-SOL-1",
+            agency_name="DEPT OF DEFENSE.ARMY",
+            posted_date=timezone.now().date() + timezone.timedelta(days=1),
+        )
+        Match.objects.create(profile=self.profile, notice=newer, status=Match.Status.ACTIVE)
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.context["matched_notice_count"], 2)
+        self.assertEqual(response.context["active_match_count"], 1)
+        self.assertEqual(len(response.context["active_matches"]), 1)
+        self.assertEqual(response.context["active_matches"][0].notice, newer)
+
+    def test_profile_detail_deduplicates_display_without_deleting_matches(self):
+        newer = Notice.objects.create(
+            sam_notice_id="DASHBOARD-3", title="IT modernization services amendment",
+            notice_type="Solicitation", solicitation_number="DASH-SOL-1",
+            agency_name="DEPT OF DEFENSE.ARMY",
+            posted_date=timezone.now().date() + timezone.timedelta(days=1),
+        )
+        Match.objects.create(profile=self.profile, notice=newer, status=Match.Status.ACTIVE)
+        response = self.client.get(reverse("profile_detail", args=[self.profile.pk]))
+        self.assertEqual(response.context["matched_notice_count"], 2)
+        self.assertEqual(len(response.context["matches"]), 1)
+        self.assertEqual(response.context["matches"][0].notice, newer)
+        self.assertEqual(Match.objects.filter(profile=self.profile).count(), 2)
+
+    def test_deadline_display_keeps_source_offset_and_never_assumes_utc(self):
+        self.notice.deadline_text = "2027-01-07T13:00:00-07:00"
+        self.assertEqual(self.notice.deadline_display, "Jan 07, 2027 · 1:00 PM (UTC−07:00)")
+        self.notice.deadline_text = "2027-01-07T13:00:00"
+        self.assertEqual(self.notice.deadline_display, "Jan 07, 2027 · 1:00 PM (timezone not stated)")
+        self.notice.deadline_text = "2027-01-07"
+        self.assertEqual(self.notice.deadline_display, "Jan 07, 2027")

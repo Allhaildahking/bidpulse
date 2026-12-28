@@ -1,3 +1,5 @@
+from datetime import datetime, timezone as dt_timezone
+
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.db import models, transaction
@@ -288,6 +290,42 @@ class Notice(models.Model):
         return ""
 
     @property
+    def deadline_display(self):
+        """Render the source deadline without silently changing its timezone."""
+        text = (self.deadline_text or "").strip()
+        if not text:
+            if not self.response_deadline:
+                return "Not provided"
+            instant = self.response_deadline.astimezone(dt_timezone.utc)
+            hour = int(instant.strftime("%I"))
+            return (
+                f"{instant.strftime('%b %d, %Y')} · {hour}:{instant.strftime('%M %p')} "
+                "(UTC; source timezone unavailable)"
+            )
+        if len(text) == 10:
+            parsed_date = parse_date(text)
+            return parsed_date.strftime("%b %d, %Y") if parsed_date else text
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except (TypeError, ValueError, OverflowError):
+            return f"{text} (verify on SAM.gov)"
+        hour = int(parsed.strftime("%I"))
+        clock = f"{hour}:{parsed.strftime('%M %p')}"
+        date_label = parsed.strftime("%b %d, %Y")
+        offset = parsed.utcoffset()
+        if offset is None:
+            zone_label = "timezone not stated"
+        else:
+            seconds = int(offset.total_seconds())
+            if seconds == 0:
+                zone_label = "UTC"
+            else:
+                sign = "+" if seconds > 0 else "−"
+                hours, remainder = divmod(abs(seconds), 3600)
+                zone_label = f"UTC{sign}{hours:02d}:{remainder // 60:02d}"
+        return f"{date_label} · {clock} ({zone_label})"
+
+    @property
     def deadline_timezone_missing(self):
         return len(self.deadline_text) > 10 and not timezone_stated(self.deadline_text)
 
@@ -426,6 +464,7 @@ class ProfileBackfillRun(models.Model):
         SUCCEEDED = "succeeded", "Succeeded"
         PARTIAL = "partial", "Partial"
         FAILED = "failed", "Failed"
+        SUPERSEDED = "superseded", "Superseded"
 
     profile = models.ForeignKey(ClientProfile, on_delete=models.PROTECT, related_name="backfill_runs")
     posted_from = models.DateField()
@@ -442,6 +481,19 @@ class ProfileBackfillRun(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+
+    @property
+    def display_status(self):
+        if (
+            self.status == self.Status.FAILED
+            and self.error_detail.startswith("Superseded by an earlier active backfill")
+        ):
+            return "Superseded"
+        return self.get_status_display()
+
+    @property
+    def can_retry(self):
+        return self.status == self.Status.FAILED and self.display_status == "Failed"
 
 
 class PollingState(models.Model):

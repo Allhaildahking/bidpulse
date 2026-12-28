@@ -15,6 +15,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_http_methods
 
 from core.backfill import queue_profile_backfill
+from core.opportunities import latest_opportunity_matches
 from core.forms import AccountSettingsForm, ClientProfileForm, ProfileFilterForm, SignUpForm
 from core.models import Alert, ClientProfile, Match, Notice, ProfileBackfillRun, Subscription
 
@@ -47,9 +48,13 @@ def dashboard(request):
     active_profiles = ClientProfile.objects.filter(
         user=request.user, is_active=True, archived_at__isnull=True
     )
-    active_matches = Match.objects.filter(
-        profile__in=active_profiles, status=Match.Status.ACTIVE
-    ).select_related("profile", "notice").order_by("-matched_at")[:25]
+    all_active_matches = list(
+        Match.objects.filter(
+            profile__in=active_profiles, status=Match.Status.ACTIVE
+        ).select_related("profile", "notice")
+    )
+    unique_active_matches = latest_opportunity_matches(all_active_matches)
+    active_matches = unique_active_matches[:25]
     subscription = request.user.subscriptions.filter(
         status__in=[Subscription.Status.TRIALING, Subscription.Status.ACTIVE]
     ).order_by("-created_at").first()
@@ -57,9 +62,8 @@ def dashboard(request):
     context = {
         "profiles": profiles,
         "active_matches": active_matches,
-        "active_match_count": Match.objects.filter(
-            profile__in=active_profiles, status=Match.Status.ACTIVE
-        ).count(),
+        "active_match_count": len(unique_active_matches),
+        "matched_notice_count": len(all_active_matches),
         "profile_count": profiles.count(),
         "profile_limit": plan.profile_limit,
         "plan": plan,
@@ -115,13 +119,43 @@ def profile_detail(request, profile_id):
             else:
                 messages.success(request, "Filter saved. Recent notices are being rechecked.")
                 return redirect("profile_detail", profile_id=profile.pk)
-    matches = Match.objects.filter(
-        profile=profile, status=Match.Status.ACTIVE
-    ).select_related("notice").order_by("-matched_at")[:100]
+    all_matches = list(
+        Match.objects.filter(
+            profile=profile, status=Match.Status.ACTIVE
+        ).select_related("notice")
+    )
+    matches = latest_opportunity_matches(all_matches)[:100]
     backfill = profile.backfill_runs.first()
+    last_successful_backfill = profile.backfill_runs.filter(
+        status=ProfileBackfillRun.Status.SUCCEEDED
+    ).first()
     return render(request, "core/profile_detail.html", {
-        "profile": profile, "filter_form": filter_form, "matches": matches, "backfill": backfill,
+        "profile": profile, "filter_form": filter_form, "matches": matches,
+        "matched_notice_count": len(all_matches), "backfill": backfill,
+        "last_successful_backfill": last_successful_backfill,
     })
+
+
+@login_required
+@require_POST
+def profile_backfill_retry(request, profile_id):
+    profile = get_object_or_404(
+        ClientProfile, pk=profile_id, user=request.user, archived_at__isnull=True
+    )
+    latest = profile.backfill_runs.first()
+    if not latest or not latest.can_retry:
+        messages.error(request, "There is no failed backfill to retry.")
+        return redirect("profile_detail", profile_id=profile.pk)
+    run = queue_profile_backfill(profile, days=90)
+    if run.status in {
+        ProfileBackfillRun.Status.QUEUED,
+        ProfileBackfillRun.Status.RUNNING,
+        ProfileBackfillRun.Status.PARTIAL,
+    }:
+        messages.success(request, "A new 90-day backfill check has been queued.")
+    else:
+        messages.info(request, "An active 90-day backfill check already exists.")
+    return redirect("profile_detail", profile_id=profile.pk)
 
 
 @login_required
