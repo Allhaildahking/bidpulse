@@ -69,7 +69,7 @@ class DashboardScopeTests(TestCase):
 
 
 class OpportunityDeduplicationTests(DashboardScopeTests):
-    def test_dashboard_shows_newest_notice_for_same_solicitation(self):
+    def test_dashboard_keeps_distinct_notice_ids_for_same_solicitation(self):
         newer = Notice.objects.create(
             sam_notice_id="DASHBOARD-2", title="IT modernization services amendment",
             notice_type="Solicitation", solicitation_number="DASH-SOL-1",
@@ -83,7 +83,7 @@ class OpportunityDeduplicationTests(DashboardScopeTests):
         self.assertEqual(len(response.context["active_matches"]), 2)
         self.assertIn(newer, [match.notice for match in response.context["active_matches"]])
 
-    def test_profile_detail_deduplicates_display_without_deleting_matches(self):
+    def test_profile_detail_keeps_distinct_notice_ids_and_history(self):
         newer = Notice.objects.create(
             sam_notice_id="DASHBOARD-3", title="IT modernization services amendment",
             notice_type="Solicitation", solicitation_number="DASH-SOL-1",
@@ -149,7 +149,7 @@ class OpportunityQueryRegressionTests(DashboardScopeTests):
             {"DASHBOARD-1", "ZZZ-LATER-LOOKING", "AAA-STABLE"},
         )
 
-    def test_profile_count_is_grouped_before_the_display_limit(self):
+    def test_profile_notice_count_is_independent_of_display_limit(self):
         for index in range(105):
             notice = Notice.objects.create(
                 sam_notice_id=f"MANY-{index:03d}",
@@ -172,7 +172,7 @@ class OpportunityQueryRegressionTests(DashboardScopeTests):
         self.assertIn("UTC-normalized", self.notice.deadline_display)
         self.assertIn("original source timezone unavailable", self.notice.deadline_display)
 
-    def test_agency_and_solicitation_case_variants_group_together(self):
+    def test_agency_and_solicitation_text_variants_do_not_merge_notice_ids(self):
         variant = Notice.objects.create(
             sam_notice_id="DASHBOARD-CASE-VARIANT",
             title="Case variant",
@@ -183,4 +183,4 @@ class OpportunityQueryRegressionTests(DashboardScopeTests):
         )
         Match.objects.create(profile=self.profile, notice=variant, status=Match.Status.ACTIVE)
         response = self.client.get(reverse("dashboard"))
-        self.assertEqual(response.context["active_match_count"], 1)
+        self.assertEqual(response.context["active_match_count"], 2)
