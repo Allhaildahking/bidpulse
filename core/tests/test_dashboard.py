@@ -104,3 +104,67 @@ class OpportunityDeduplicationTests(DashboardScopeTests):
         self.assertEqual(self.notice.deadline_display, "Jan 07, 2027 · 1:00 PM (timezone not stated)")
         self.notice.deadline_text = "2027-01-07"
         self.assertEqual(self.notice.deadline_display, "Jan 07, 2027")
+
+
+class OpportunityQueryRegressionTests(DashboardScopeTests):
+    def test_same_solicitation_under_different_agencies_stays_separate(self):
+        other_agency = Notice.objects.create(
+            sam_notice_id="DASHBOARD-OTHER-AGENCY",
+            title="Separate agency procurement",
+            notice_type="Solicitation",
+            solicitation_number="DASH-SOL-1",
+            agency_name="DEPARTMENT OF ENERGY",
+            posted_date=self.notice.posted_date,
+        )
+        Match.objects.create(profile=self.profile, notice=other_agency, status=Match.Status.ACTIVE)
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.context["active_match_count"], 2)
+
+    def test_same_day_tie_uses_stable_notice_id_not_ingestion_timestamp(self):
+        self.notice.source_updated_at = None
+        self.notice.save(update_fields=["source_updated_at"])
+        newer_id = Notice.objects.create(
+            sam_notice_id="ZZZ-LATER-LOOKING",
+            title="Stable tie-breaker candidate",
+            notice_type="Solicitation",
+            solicitation_number="DASH-SOL-1",
+            agency_name="DEPT OF DEFENSE.ARMY",
+            posted_date=self.notice.posted_date,
+        )
+        older_id = Notice.objects.create(
+            sam_notice_id="AAA-STABLE",
+            title="Stable tie-breaker winner",
+            notice_type="Solicitation",
+            solicitation_number="DASH-SOL-1",
+            agency_name="DEPT OF DEFENSE.ARMY",
+            posted_date=self.notice.posted_date,
+        )
+        Match.objects.create(profile=self.profile, notice=newer_id, status=Match.Status.ACTIVE)
+        Match.objects.create(profile=self.profile, notice=older_id, status=Match.Status.ACTIVE)
+        response = self.client.get(reverse("dashboard"))
+        selected = [m for m in response.context["active_matches"] if m.notice.solicitation_number == "DASH-SOL-1"]
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0].notice, older_id)
+
+    def test_profile_count_is_grouped_before_the_display_limit(self):
+        for index in range(105):
+            notice = Notice.objects.create(
+                sam_notice_id=f"MANY-{index:03d}",
+                title=f"Opportunity {index}",
+                notice_type="Solicitation",
+                solicitation_number=f"UNIQUE-{index:03d}",
+                agency_name="DEPT OF DEFENSE",
+                posted_date=self.notice.posted_date,
+            )
+            Match.objects.create(profile=self.profile, notice=notice, status=Match.Status.ACTIVE)
+        response = self.client.get(reverse("profile_detail", args=[self.profile.pk]))
+        self.assertEqual(len(response.context["matches"]), 100)
+        self.assertEqual(response.context["opportunity_count"], 106)
+
+    def test_legacy_deadline_is_labelled_as_normalized_not_source_time(self):
+        self.notice.deadline_text = ""
+        self.notice.response_deadline = timezone.datetime(
+            2027, 1, 7, 18, 0, tzinfo=timezone.utc
+        )
+        self.assertIn("UTC-normalized", self.notice.deadline_display)
+        self.assertIn("original source timezone unavailable", self.notice.deadline_display)
