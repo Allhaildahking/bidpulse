@@ -182,3 +182,24 @@ class NoticeQueryRegressionTests(DashboardScopeTests):
         Match.objects.create(profile=self.profile, notice=variant, status=Match.Status.ACTIVE)
         response = self.client.get(reverse("dashboard"))
         self.assertEqual(response.context["active_match_count"], 2)
+
+
+class ClosingSoonTests(DashboardScopeTests):
+    def add(self, key, delta):
+        notice = Notice.objects.create(
+            sam_notice_id=key, title=key, notice_type="Solicitation",
+            response_deadline=timezone.now() + delta,
+        )
+        Match.objects.create(profile=self.profile, notice=notice, status=Match.Status.ACTIVE)
+        return notice
+
+    def test_closing_soon_lists_open_deadlines_nearest_first(self):
+        later = self.add("LATER", timedelta(days=30, hours=1))
+        soon = self.add("SOON", timedelta(days=2, hours=1))
+        closed = self.add("CLOSED", -timedelta(days=1))
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual([m.notice for m in response.context["closing_soon"]], [soon, later])
+        self.assertEqual(soon.time_left, {"state": "urgent", "figure": "2", "label": "days left"})
+        self.assertEqual(later.time_left["state"], "open")
+        self.assertEqual(closed.time_left["state"], "closed")
+        self.assertEqual(self.notice.time_left["state"], "none")

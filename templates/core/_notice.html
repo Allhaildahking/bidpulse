@@ -1,0 +1,5 @@
+<li class="notice">
+{% with left=match.notice.time_left %}<div class="tally {{ left.state }}"><b>{{ left.figure }}</b><span>{{ left.label }}</span></div>{% endwith %}
+<div><a href="{{ match.notice.ui_link|default:'https://sam.gov/search/' }}" target="_blank" rel="noopener noreferrer">{{ match.notice.title|default:"Untitled notice" }}</a>
+<div class="helptext">{% if show_client %}For {{ match.profile.name }}<br>{% endif %}{{ match.notice.agency_name|default:"Agency not listed" }}{% if match.notice.solicitation_number %}<br>Solicitation {{ match.notice.solicitation_number }}{% endif %}<br>Deadline: {{ match.notice.deadline_display }}</div></div>
+</li>
