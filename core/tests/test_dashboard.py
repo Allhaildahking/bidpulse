@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -72,7 +74,7 @@ class OpportunityDeduplicationTests(DashboardScopeTests):
             sam_notice_id="DASHBOARD-2", title="IT modernization services amendment",
             notice_type="Solicitation", solicitation_number="DASH-SOL-1",
             agency_name="DEPT OF DEFENSE.ARMY",
-            posted_date=timezone.now().date() + timezone.timedelta(days=1),
+            posted_date=timezone.now().date() + timedelta(days=1),
         )
         Match.objects.create(profile=self.profile, notice=newer, status=Match.Status.ACTIVE)
         response = self.client.get(reverse("dashboard"))
