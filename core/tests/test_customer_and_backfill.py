@@ -126,7 +126,7 @@ class ProfileBackfillTests(TestCase):
         from core.backfill import process_pending_backfills
         process_pending_backfills(limit=1)
         duplicate.refresh_from_db()
-        self.assertEqual(duplicate.status, ProfileBackfillRun.Status.FAILED)
+        self.assertEqual(duplicate.status, ProfileBackfillRun.Status.SUPERSEDED)
         self.assertIn("Superseded", duplicate.error_detail)
 
     def test_backfill_resumes_across_batches_without_duplicates(self):
@@ -217,3 +217,26 @@ class ProfileBackfillTests(TestCase):
         result = run_profile_backfill(run, batch_size=10)
         self.assertEqual(result.status, ProfileBackfillRun.Status.SUCCEEDED)
         self.assertEqual(Match.objects.filter(profile=self.profile, status=Match.Status.ACTIVE).count(), 0)
+
+
+    def test_failed_backfill_can_be_retried_without_mutating_the_old_run(self):
+        failed = self.run
+        failed.status = ProfileBackfillRun.Status.FAILED
+        failed.error_detail = "Backfill failed (OperationalError)."
+        failed.save(update_fields=["status", "error_detail"])
+        self.client.force_login(self.user)
+        response = self.client.post(reverse("profile_backfill_retry", args=[self.profile.pk]))
+        self.assertRedirects(response, reverse("profile_detail", args=[self.profile.pk]))
+        failed.refresh_from_db()
+        self.assertEqual(failed.status, ProfileBackfillRun.Status.FAILED)
+        retry = ProfileBackfillRun.objects.exclude(pk=failed.pk).get(profile=self.profile)
+        self.assertEqual(retry.status, ProfileBackfillRun.Status.QUEUED)
+        self.assertEqual(retry.posted_from, timezone.now().date() - timedelta(days=89))
+
+    def test_superseded_backfill_is_not_offered_as_a_failure_retry(self):
+        run = self.run
+        run.status = ProfileBackfillRun.Status.FAILED
+        run.error_detail = "Superseded by an earlier active backfill for the same profile and date window."
+        run.save(update_fields=["status", "error_detail"])
+        self.assertEqual(run.display_status, "Superseded")
+        self.assertFalse(run.can_retry)

@@ -30,6 +30,7 @@ urlpatterns = [
     path("", views.dashboard, name="dashboard"),
     path("profiles/new/", views.profile_create, name="profile_create"),
     path("profiles/<int:profile_id>/", views.profile_detail, name="profile_detail"),
+    path("profiles/<int:profile_id>/backfill/retry/", views.profile_backfill_retry, name="profile_backfill_retry"),
     path("profiles/<int:profile_id>/edit/", views.profile_edit, name="profile_edit"),
     path("profiles/<int:profile_id>/archive/", views.profile_archive, name="profile_archive"),
     path("profiles/<int:profile_id>/filters/<int:filter_id>/delete/", views.filter_delete, name="filter_delete"),

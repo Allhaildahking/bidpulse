@@ -148,7 +148,7 @@ def process_pending_backfills(*, limit=20, now=None):
             seen_windows.add(key)
     if duplicate_ids:
         ProfileBackfillRun.objects.filter(pk__in=duplicate_ids).update(
-            status=ProfileBackfillRun.Status.FAILED, completed_at=now,
+            status=ProfileBackfillRun.Status.SUPERSEDED, completed_at=now,
             error_detail="Superseded by an earlier active backfill for the same profile and date window.",
         )
     runs = ProfileBackfillRun.objects.filter(
