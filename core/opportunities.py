@@ -9,7 +9,7 @@ ingested, keep distinct notice IDs distinct rather than silently merging them.
 from django.db.models import F
 
 
-def latest_opportunity_queryset(matches):
+def ordered_notice_matches_queryset(matches):
     """Return every distinct SAM.gov notice, ordered newest posted first.
 
     The unique Notice.sam_notice_id already collapses repeated observations of
