@@ -300,7 +300,7 @@ class Notice(models.Model):
             hour = int(instant.strftime("%I"))
             return (
                 f"{instant.strftime('%b %d, %Y')} · {hour}:{instant.strftime('%M %p')} "
-                "(UTC; source timezone unavailable)"
+                "(UTC-normalized; original source timezone unavailable)"
             )
         if len(text) == 10:
             parsed_date = parse_date(text)
