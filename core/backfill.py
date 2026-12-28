@@ -90,7 +90,7 @@ def run_profile_backfill(run, *, limit=MAX_MATCHES_PER_PROFILE, batch_size=BACKF
                 run.last_notice_posted_date = notice.posted_date
                 run.last_notice_pk = notice.pk
                 continue
-            match, result = evaluate_and_sync_match(profile, notice, now=now)
+            match, result = evaluate_and_sync_match(profile, notice, now=now, historical=True)
             if result.matched and match:
                 if existing_match is None:
                     created += 1

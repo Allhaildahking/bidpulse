@@ -328,6 +328,8 @@ class Match(models.Model):
     matched_at = models.DateTimeField(default=timezone.now)
     # History found by the first file import: shown on the dashboard, never emailed.
     alerts_suppressed = models.BooleanField(default=False, db_default=False)
+    # Found in stored history: daily summary only, no separate urgent email.
+    digest_only = models.BooleanField(default=False, db_default=False)
     last_evaluated_at = models.DateTimeField(default=timezone.now)
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)

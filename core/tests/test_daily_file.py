@@ -11,10 +11,11 @@ from django.test import TestCase
 from django.utils import timezone
 
 from core.alerts import queue_profile_alerts
+from core.backfill import queue_profile_backfill, run_profile_backfill
 from core.management.commands.import_sam_csv import download
 from core.models import (
     Alert, ApiRequestBudget, ClientProfile, IngestionRun, Match, Notice, NoticeVersion,
-    PollingState, ProfileFilter, User,
+    PollingState, ProfileFilter, Subscription, User,
 )
 from core.notice_data import parse_deadline
 from core.sam_csv import FEED_KEY, REQUIRED_COLUMNS, SamCsvError, import_file
@@ -74,6 +75,9 @@ class DailyFileTests(TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = os.path.join(directory.name, "daily.csv")
+        minimum = patch("core.sam_csv.MIN_FIRST_IMPORT_ROWS", 1)
+        minimum.start()
+        self.addCleanup(minimum.stop)
 
     def load(self, *rows, snapshot_at=None):
         with open(self.path, "w", encoding="cp1252", newline="") as handle:
@@ -114,6 +118,51 @@ class DailyFileTests(TestCase):
         notice = Notice.objects.get()
         self.assertEqual(notice.naics_code, "541512")
         self.assertIn("caf\u00e9", notice.description)
+
+    def test_history_matches_for_a_new_profile_send_no_urgent_emails(self):
+        soon = f"{today() + timedelta(days=1)}T23:00:00-05:00"
+        self.load(*[csv_row(f"N-{i}", ResponseDeadLine=soon) for i in range(5)])
+        Subscription.objects.create(user=self.user, plan="pro", status="active")
+        late = ClientProfile.objects.create(user=self.user, name="Late")
+        ProfileFilter.objects.create(profile=late, filter_type="include_keyword", value="cloud")
+        run_profile_backfill(queue_profile_backfill(late))
+        queue_profile_alerts(now=timezone.now().replace(hour=15, minute=0))
+        self.assertFalse(Alert.objects.filter(profile=late, kind=Alert.Kind.URGENT).exists())
+        self.assertEqual(Alert.objects.get(profile=late).items.count(), 5)
+
+    def test_new_notice_still_sends_an_urgent_email(self):
+        Subscription.objects.create(user=self.user, plan="pro", status="active")
+        self.load(csv_row("OLD"))
+        soon = f"{today() + timedelta(days=1)}T23:00:00-05:00"
+        upsert_sam_notice(api_payload("NEW", responseDeadLine=soon))
+        queue_profile_alerts()
+        self.assertEqual(Alert.objects.filter(kind=Alert.Kind.URGENT).count(), 1)
+
+    def test_bad_rows_do_not_damage_a_stored_notice(self):
+        filler = [csv_row(f"F-{i}") for i in range(100)]
+        self.load(csv_row(), *filler)
+        for field in ("Title", "Type", "Active", "ResponseDeadLine", "PostedDate"):
+            self.load(csv_row(**{field: ""}), *filler)
+        notice = Notice.objects.get(sam_notice_id="N-1")
+        self.assertEqual((notice.title, notice.notice_type), ("Cloud support services", "Solicitation"))
+        self.assertIsNotNone(notice.response_deadline)
+        self.assertEqual(notice.posted_date, today())
+        self.assertEqual(Match.objects.get(notice=notice).status, Match.Status.ACTIVE)
+
+    def test_short_first_file_keeps_the_next_import_silent(self):
+        with patch("core.sam_csv.MIN_FIRST_IMPORT_ROWS", 10):
+            with self.assertRaisesRegex(SamCsvError, "incomplete"):
+                self.load(csv_row())
+            self.load(*[csv_row(f"N-{i}") for i in range(12)])
+        self.assertFalse(Match.objects.filter(alerts_suppressed=False).exists())
+
+    def test_broken_api_record_does_not_block_the_page(self):
+        page = {"totalRecords": 2, "opportunitiesData": [api_payload(noticeId=""), api_payload("OK")]}
+        with patch("core.sam_gov._fetch_page", return_value=page):
+            run = ingest_opportunities(today(), today(), api_key="key", limit=2)
+        self.assertEqual(run.status, IngestionRun.Status.SUCCEEDED)
+        self.assertEqual(Notice.objects.get().sam_notice_id, "OK")
+        self.assertIn("Skipped 1", run.error_detail)
 
     def test_first_import_sends_nothing_but_later_notices_do(self):
         self.load(csv_row())

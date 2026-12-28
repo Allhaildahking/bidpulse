@@ -7,7 +7,7 @@ import csv
 import logging
 from datetime import timedelta
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 
@@ -17,7 +17,7 @@ from core.models import ClientProfile, Match, Notice, NoticeVersion, PollingStat
 from core.notice_data import (
     SUPPORTED_TYPES, canonical_type, fingerprint, materially_changed, parse_deadline,
 )
-from core.sam_gov import KEEP_IF_EMPTY, _safe_sam_url
+from core.sam_gov import _safe_sam_url, keep_known_values
 
 FEED_KEY = "sam_daily_csv"
 ENCODING = "cp1252"
@@ -27,6 +27,10 @@ REQUIRED_COLUMNS = {
     "ResponseDeadLine", "NaicsCode", "Active", "Link", "Description",
 }
 HISTORY_DAYS = 90
+# The real file has over 70,000 rows.
+MIN_FIRST_IMPORT_ROWS = 10_000
+MAX_SKIPPED_SHARE = 0.05
+LEASE = timedelta(minutes=10)
 logger = logging.getLogger(__name__)
 
 
@@ -99,6 +103,7 @@ def _match_batch(notices, profiles, counts, *, suppress, now):
                 if match:
                     match.status, match.matched_at = Match.Status.ACTIVE, now
                     match.alerts_suppressed = suppress
+                    match.digest_only = False
                     changed.append(match)
                 else:
                     new.append(Match(
@@ -113,7 +118,7 @@ def _match_batch(notices, profiles, counts, *, suppress, now):
                 }.get(result.reason, Match.Status.NO_LONGER_MATCHES)
                 changed.append(match)
     Match.objects.bulk_create(new, ignore_conflicts=True)
-    Match.objects.bulk_update(changed, ["status", "matched_at", "alerts_suppressed"])
+    Match.objects.bulk_update(changed, ["status", "matched_at", "alerts_suppressed", "digest_only"])
     return len(new)
 
 
@@ -145,8 +150,8 @@ def _apply_batch(rows, profiles, counts, stats, *, snapshot_at, since, suppress)
                 unchanged.append(notice.pk)
             continue
         # A blank in the file must not erase something already known.
-        for key in KEEP_IF_EMPTY + ("description",):
-            values[key] = values[key] or getattr(notice, key)
+        keep_known_values(values, notice)
+        values["description"] = values["description"] or notice.description
         old = {key: getattr(notice, key) for key in values}
         changed = materially_changed(old, values)
         fill = any(values[key] and not old[key] for key in (
@@ -185,7 +190,7 @@ def import_file(path, *, snapshot_at, batch_size=500):
         if state.lease_expires_at and state.lease_expires_at > now:
             raise SamCsvError("A daily file import is already running.")
         state.last_attempt_at = now
-        state.lease_expires_at = now + timedelta(hours=1)
+        state.lease_expires_at = now + LEASE
         state.save(update_fields=["last_attempt_at", "lease_expires_at", "updated_at"])
 
     # Until one import has fully succeeded, everything counts as history.
@@ -206,10 +211,23 @@ def import_file(path, *, snapshot_at, batch_size=500):
             missing = REQUIRED_COLUMNS - set(reader.fieldnames or [])
             if missing:
                 raise SamCsvError(f"Daily file is missing columns: {', '.join(sorted(missing))}")
+
+            def flush(batch):
+                kwargs = dict(snapshot_at=snapshot_at, since=since, suppress=suppress)
+                try:
+                    _apply_batch(batch, profiles, counts, stats, **kwargs)
+                except IntegrityError:
+                    # The API inserted one of these notices meanwhile; read it again.
+                    _apply_batch(batch, profiles, counts, stats, **kwargs)
+                PollingState.objects.filter(pk=state.pk).update(
+                    lease_expires_at=timezone.now() + LEASE)
+
             batch = {}
             for row in reader:
                 stats["rows"] += 1
-                if any(row.get(key) is None for key in REQUIRED_COLUMNS):
+                if any(row.get(key) is None for key in REQUIRED_COLUMNS) or not all(
+                    row[key].strip() for key in ("Title", "Type", "Active")
+                ):
                     stats["skipped"] += 1  # truncated or malformed row
                     continue
                 values = row_values(row)
@@ -218,14 +236,16 @@ def import_file(path, *, snapshot_at, batch_size=500):
                     continue
                 batch[values["sam_notice_id"]] = values
                 if len(batch) >= batch_size:
-                    _apply_batch(batch, profiles, counts, stats, snapshot_at=snapshot_at,
-                                 since=since, suppress=suppress)
+                    flush(batch)
                     batch = {}
             if batch:
-                _apply_batch(batch, profiles, counts, stats, snapshot_at=snapshot_at,
-                             since=since, suppress=suppress)
+                flush(batch)
         if not stats["rows"]:
             raise SamCsvError("Daily file has no rows.")
+        if suppress and stats["rows"] < MIN_FIRST_IMPORT_ROWS:
+            raise SamCsvError(f"Daily file looks incomplete: only {stats['rows']} rows.")
+        if stats["skipped"] > stats["rows"] * MAX_SKIPPED_SHARE:
+            raise SamCsvError(f"Daily file is damaged: {stats['skipped']} unusable rows.")
     except Exception as exc:
         state.failure_count += 1
         state.last_error = f"{type(exc).__name__}: {exc}"[:4000]

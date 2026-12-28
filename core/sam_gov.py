@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from django.db import transaction
+from django.db import DataError, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
@@ -140,7 +140,20 @@ def normalize_sam_notice(payload):
 
 
 # The API often leaves these out; keep what the daily file already provided.
-KEEP_IF_EMPTY = ("solicitation_number", "agency_name", "naics_code", "set_aside", "set_aside_code")
+KEEP_IF_EMPTY = (
+    "title", "notice_type", "posted_date", "solicitation_number", "agency_name",
+    "naics_code", "set_aside", "set_aside_code",
+)
+DEADLINE_FIELDS = ("response_deadline", "urgent_deadline", "deadline_text", "deadline_status")
+
+
+def keep_known_values(values, notice):
+    """A blank from either source never erases something already stored."""
+    for field in KEEP_IF_EMPTY:
+        values[field] = values[field] or getattr(notice, field)
+    if not values["deadline_text"] and notice.response_deadline:
+        for field in DEADLINE_FIELDS:
+            values[field] = getattr(notice, field)
 
 
 @transaction.atomic
@@ -152,8 +165,7 @@ def upsert_sam_notice(payload):
     )
     changed = created
     if not created:
-        for field in KEEP_IF_EMPTY:
-            values[field] = values[field] or getattr(notice, field)
+        keep_known_values(values, notice)
         old = {field: getattr(notice, field) for field in values}
         changed = materially_changed(old, values)
         # "description" is not in values: the API only sends a link to it.
@@ -347,18 +359,26 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
             if not records:
                 break
             processed_count = 0
+            skipped = 0
             # A fetched page is always finished: it already cost a request, and
             # abandoning it would repeat the same page forever.
             for record_index, payload in enumerate(records, start=1):
-                notice_id = str(payload.get("noticeId") or "")
-                if not notice_id:
-                    raise SamGovError("A returned record did not include noticeId; refusing to silently skip it.")
+                notice_id = str(payload.get("noticeId") or "").strip() if isinstance(payload, dict) else ""
+                if not notice_id or len(notice_id) > 64:
+                    skipped += 1
+                    logger.warning("sam_record_skipped reason=no_usable_id offset=%s record=%s", offset, record_index)
+                    continue
                 if notice_id in seen_ids:
                     processed_count += 1
                     continue
                 seen_ids.add(notice_id)
                 record_started = time.monotonic()
-                _, created = upsert_sam_notice(payload)
+                try:
+                    _, created = upsert_sam_notice(payload)
+                except (ValueError, TypeError, AttributeError, DataError):
+                    skipped += 1
+                    logger.exception("sam_record_skipped notice_id=%s", notice_id)
+                    continue
                 if created:
                     run.notices_created += 1
                 else:
@@ -373,6 +393,8 @@ def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, li
                         int((time.monotonic() - record_started) * 1000),
                         int((time.monotonic() - (deadline - max_seconds)) * 1000),
                     )
+            if skipped:
+                run.error_detail += f"Skipped {skipped} unusable record(s) on page {offset}. "
             # GSA defines offset as a zero-based page index. Advance one
             # page regardless of the number of records returned.
             offset += 1

@@ -59,7 +59,7 @@ Never commit secrets or paste them into source files.
 
 Two sources feed the same notices, matched by SAM.gov notice ID:
 
-- **Daily file** (`python manage.py import_sam_csv`): the public Contract Opportunities CSV. It provides 90 days of history, daily catch-up and description text. It never deletes or withdraws anything, and the first successful import sends no alerts. Its workflow is manual until SAM.gov's terms for scheduled downloads are confirmed.
+- **Daily file** (`python manage.py import_sam_csv`): the public Contract Opportunities CSV. It provides 90 days of history, daily catch-up and description text. It never deletes or withdraws anything, and the first successful import sends no alerts. Matches found in stored history (new or edited profiles) go into the daily summary, not separate urgent emails. Its workflow is manual until SAM.gov's terms for scheduled downloads are confirmed.
 - **Public API v2**: new notices from the last two days only, at most 6 requests per UTC day including retries. A retry-after response from SAM.gov is honored.
 
 Deadlines without a timezone are shown as SAM.gov wrote them, expire at the latest possible moment and trigger urgent warnings at the earliest.

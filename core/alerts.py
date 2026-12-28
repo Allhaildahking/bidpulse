@@ -102,6 +102,8 @@ def _match_is_current(match, now):
 
 
 def _urgent_deadline_eligible(match, now):
+    if match.digest_only:
+        return False
     notice = match.notice
     expires = notice.response_deadline
     # Without a stated timezone, warn against the earliest possible deadline.

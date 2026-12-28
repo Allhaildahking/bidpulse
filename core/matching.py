@@ -97,7 +97,7 @@ def evaluate_profile_notice(profile, notice, now=None):
 
 
 @transaction.atomic
-def evaluate_and_sync_match(profile, notice, now=None):
+def evaluate_and_sync_match(profile, notice, now=None, *, historical=False):
     now = now or timezone.now()
     evaluation = evaluate_profile_notice(profile, notice, now=now)
     match = Match.objects.select_for_update().filter(profile=profile, notice=notice).first()
@@ -107,11 +107,15 @@ def evaluate_and_sync_match(profile, notice, now=None):
                 match.status = Match.Status.ACTIVE
                 match.matched_at = now
                 match.alerts_suppressed = False
+                match.digest_only = historical
             match.last_evaluated_at = now
             match.save(update_fields=[
-                "status", "matched_at", "alerts_suppressed", "last_evaluated_at", "updated_at"])
+                "status", "matched_at", "alerts_suppressed", "digest_only", "last_evaluated_at", "updated_at"])
             return match, evaluation
-        return Match.objects.create(profile=profile, notice=notice, matched_at=now, last_evaluated_at=now), evaluation
+        return Match.objects.create(
+            profile=profile, notice=notice, matched_at=now, last_evaluated_at=now,
+            digest_only=historical,
+        ), evaluation
 
     if match:
         match.status = {
@@ -148,7 +152,7 @@ def reevaluate_profile_matches(profile, now=None):
     existing_matches = Match.objects.filter(profile=profile).select_related("notice")
     counts = {"evaluated": 0, "active": 0, "inactive": 0}
     for match in existing_matches.iterator(chunk_size=200):
-        _, result = evaluate_and_sync_match(profile, match.notice, now=now)
+        _, result = evaluate_and_sync_match(profile, match.notice, now=now, historical=True)
         counts["evaluated"] += 1
         counts["active" if result.matched else "inactive"] += 1
     return counts
