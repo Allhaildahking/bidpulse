@@ -9,7 +9,7 @@ from core.models import ClientProfile, ProfileFilter, User
 
 class SignUpForm(UserCreationForm):
     email = forms.EmailField()
-    timezone = forms.CharField(initial="America/New_York", help_text="IANA timezone, e.g. America/New_York.")
+    timezone = forms.CharField(initial="America/New_York", help_text="Filled in from your device. Change it if it is wrong.")
 
     def clean_email(self):
         email = self.cleaned_data["email"].strip()

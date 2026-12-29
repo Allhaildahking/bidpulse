@@ -16,6 +16,12 @@ from core.models import RateLimitBucket
 def _client_ip(request):
     remote_addr = request.META.get("REMOTE_ADDR", "")
     if getattr(settings, "BRASSFERN_TRUST_X_FORWARDED_FOR", False):
+        # Render sits behind Cloudflare, so the last forwarded entry can be a
+        # proxy shared by every visitor. Cloudflare sets this header itself,
+        # replacing anything a client sends.
+        visitor = request.META.get("HTTP_CF_CONNECTING_IP", "").strip()
+        if visitor:
+            return visitor[:64]
         forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
         if forwarded:
             # On the configured reverse-proxy deployment, the proxy appends the
@@ -36,7 +42,7 @@ def _bucket_keys(request, endpoint):
     path = request.path_info
     keys = [("ip", ip)]
 
-    if endpoint == "login":
+    if endpoint in {"login", "admin_login"}:
         identity = request.POST.get("username", "").strip().casefold()
         if identity:
             keys.append(("identity", identity))
@@ -165,6 +171,8 @@ class PersistentAuthRateLimitMiddleware:
         path = request.path_info
         if path == "/accounts/login/":
             return "login"
+        if path == "/admin/login/":
+            return "admin_login"
         if path == "/accounts/signup/":
             return "signup"
         if path == "/accounts/password-reset/":

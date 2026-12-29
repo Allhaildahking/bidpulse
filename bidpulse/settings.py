@@ -94,7 +94,11 @@ STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STORAGES = {
     "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
-    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+    # Hashed filenames need collectstatic, which local runs and tests do not do.
+    "staticfiles": {"BACKEND": (
+        "django.contrib.staticfiles.storage.StaticFilesStorage" if DEBUG
+        else "whitenoise.storage.CompressedManifestStaticFilesStorage"
+    )},
 }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -142,6 +146,7 @@ BRASSFERN_TRUST_X_FORWARDED_FOR = os.environ.get(
 # Fixed-window limits are shared by every web worker through PostgreSQL.
 BRASSFERN_RATE_LIMITS = {
     "login": {"window_seconds": 15 * 60, "max_attempts": 8},
+    "admin_login": {"window_seconds": 15 * 60, "max_attempts": 8},
     "signup": {"window_seconds": 60 * 60, "max_attempts": 5},
     "password_reset": {"window_seconds": 60 * 60, "max_attempts": 5},
     "password_reset_confirm": {"window_seconds": 15 * 60, "max_attempts": 10},
