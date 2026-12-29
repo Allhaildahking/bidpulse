@@ -15,7 +15,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_http_methods
 
 from core.backfill import queue_profile_backfill
-from core.opportunities import ordered_notice_matches_queryset
+from core.opportunities import group_listings, ordered_notice_matches_queryset
 from core.forms import AccountSettingsForm, ClientProfileForm, ProfileFilterForm, SignUpForm
 from core.models import Alert, ClientProfile, Match, Notice, ProfileBackfillRun, Subscription
 
@@ -52,10 +52,14 @@ def dashboard(request):
         profile__in=active_profiles, status=Match.Status.ACTIVE
     ).select_related("profile", "notice")
     unique_active_matches = ordered_notice_matches_queryset(active_match_queryset)
-    active_matches = unique_active_matches[:25]
-    closing_soon = active_match_queryset.filter(
-        notice__response_deadline__gt=timezone.now()
-    ).order_by("notice__response_deadline", "notice__sam_notice_id", "pk")[:10]
+    listings = group_listings(unique_active_matches)
+    active_matches = listings[:25]
+    now = timezone.now()
+    closing_soon = sorted(
+        (m for m in listings
+         if m.soonest.response_deadline and m.soonest.response_deadline > now),
+        key=lambda m: (m.soonest.response_deadline, m.notice.sam_notice_id, m.pk),
+    )[:10]
     subscription = request.user.subscriptions.filter(
         status__in=[Subscription.Status.TRIALING, Subscription.Status.ACTIVE]
     ).order_by("-created_at").first()
@@ -64,7 +68,7 @@ def dashboard(request):
         "profiles": profiles,
         "active_matches": active_matches,
         "closing_soon": closing_soon,
-        "active_match_count": unique_active_matches.count(),
+        "active_match_count": len(listings),
         "matched_notice_count": active_match_queryset.count(),
         "profile_count": profiles.count(),
         "profile_limit": plan.profile_limit,
@@ -125,7 +129,8 @@ def profile_detail(request, profile_id):
         profile=profile, status=Match.Status.ACTIVE
     ).select_related("notice")
     unique_matches = ordered_notice_matches_queryset(active_match_queryset)
-    matches = unique_matches[:100]
+    listings = group_listings(unique_matches)
+    matches = listings[:100]
     backfill = profile.backfill_runs.first()
     last_successful_backfill = profile.backfill_runs.filter(
         status=ProfileBackfillRun.Status.SUCCEEDED
@@ -133,7 +138,7 @@ def profile_detail(request, profile_id):
     return render(request, "core/profile_detail.html", {
         "profile": profile, "filter_form": filter_form, "matches": matches,
         "matched_notice_count": active_match_queryset.count(),
-        "notice_count": unique_matches.count(), "backfill": backfill,
+        "notice_count": len(listings), "backfill": backfill,
         "last_successful_backfill": last_successful_backfill,
     })
 

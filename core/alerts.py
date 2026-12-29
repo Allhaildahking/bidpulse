@@ -15,6 +15,8 @@ from django.db.models import F, Q
 from django.urls import reverse
 from django.utils import timezone
 
+from .email_layout import build_rows, render_email
+from .opportunities import group_listings
 from core.models import Alert, AlertItem, ClientProfile, Match, Subscription
 
 RESEND_URL = "https://api.resend.com/emails"
@@ -291,33 +293,20 @@ def _email_content(alert):
     )
     if not items:
         raise AlertDeliveryError("Alert has no eligible items.")
-    total_items = len(items)
-    more_count = max(0, total_items - 25)
+    listings = group_listings(item.match for item in items)
+    more_count = 0
     if alert.kind == Alert.Kind.DIGEST:
-        items = items[:25]
+        more_count = max(0, len(listings) - 25)
+        listings = listings[:25]
     urgent = alert.kind == Alert.Kind.URGENT
     subject = ("New procurement match: " if urgent else "Your Brassfern daily opportunities: ") + alert.profile.name
-    rows = []
-    text_rows = []
-    for item in items:
-        notice = item.match.notice
-        title = notice.title or "Untitled opportunity"
-        link = notice.ui_link or "https://sam.gov/search/"
-        # Treat source URLs as untrusted even though ingestion also validates them.
-        if not link.startswith("https://") or not (
-            link.split("/", 3)[2].lower() == "sam.gov"
-            or link.split("/", 3)[2].lower().endswith(".sam.gov")
-        ):
-            link = "https://sam.gov/search/"
-        deadline = timezone.localtime(notice.response_deadline, ZoneInfo(alert.profile.user.timezone or "America/New_York")).strftime("%Y-%m-%d %H:%M %Z") if notice.response_deadline else "Not provided"
-        deadline = notice.source_deadline_label or deadline
-        agency = notice.agency_name or "Agency not listed"
-        rows.append(
-            "<li><a href=\"" + html.escape(link, quote=True) + "\">" + html.escape(title) +
-            "</a><br>" + html.escape(agency) + " · " + html.escape(notice.solicitation_number or "No solicitation number") +
-            "<br>Response deadline: " + html.escape(deadline) + "</li>"
-        )
-        text_rows.append(f"- {title}\n  {agency} | {notice.solicitation_number or 'No solicitation number'}\n  Deadline: {deadline}\n  {link}")
+    now = timezone.now()
+    tz = ZoneInfo(alert.profile.user.timezone or "America/New_York")
+    html_body_rows, text_rows = build_rows(listings, tz, now)
+    closing = sum(1 for m in listings if m.soonest.time_left["state"] == "urgent")
+    summary = f"{len(listings)} opportunit{'y' if len(listings) == 1 else 'ies'}"
+    if closing:
+        summary += f", {closing} closing within 7 days"
     heading = "A new opportunity matched your profile." if urgent else "Here are today's matched opportunities."
     unsubscribe_url = _unsubscribe_url(alert.profile.user)
     unsubscribe_html = (
@@ -333,15 +322,13 @@ def _email_content(alert):
         f"\n\n{more_count} more opportunities are available on your Brassfern dashboard."
         if more_count else ""
     )
-    html_body = (
-        "<div style=\"font-family:Arial,sans-serif;max-width:640px;margin:auto\">"
-        "<h2>Brassfern</h2><p>" + html.escape(heading) + "</p><h3>" +
-        html.escape(alert.profile.name) + "</h3><ul>" + "".join(rows) +
-        "</ul>" + more_html +
-        "<p>Review opportunities and deadlines on SAM.gov before submitting.</p>" +
-        unsubscribe_html + "</div>"
+    html_body = render_email(
+        heading if urgent else "", alert.profile.name, summary, html_body_rows, more_html, unsubscribe_html
     )
-    text_body = f"Brassfern\n{heading}\nProfile: {alert.profile.name}\n\n" + "\n\n".join(text_rows) + more_text
+    text_body = (
+        f"Brassfern\n{heading}\nProfile: {alert.profile.name}\n{summary}\n\n"
+        + "\n\n".join(text_rows) + more_text
+    )
     if unsubscribe_url:
         text_body += f"\n\nUnsubscribe: {unsubscribe_url}"
     return subject, html_body, text_body
