@@ -1,19 +1,23 @@
 {% extends "core/base.html" %}
 {% block title %}Workspace · Brassfern{% endblock %}
 {% block content %}
-<section class="page-heading"><div><div class="eyebrow">Procurement intelligence</div><h1 class="h1">Your workspace</h1><p class="muted">A clear view of the federal opportunities your clients should know about.</p></div><a class="btn" href="{% url 'profile_create' %}">＋ New client profile</a></section>
-{% if not request.user.email_verified_at %}<section class="panel section"><div class="row"><strong>Email verification required</strong><span class="tag warning">Alerts paused</span></div><p class="muted">Your workspace is ready, but opportunity emails stay paused until you verify your address.</p><a href="{% url 'account_settings' %}">Open account settings →</a></section>{% endif %}
-<section class="grid section">
-<article class="panel stat-card"><div class="muted">Client profiles</div><div class="stat">{{ profile_count }} <span class="muted" style="font-size:15px;font-weight:600">/ {{ profile_limit }}</span></div><div class="helptext">{{ plan.get_plan_display }} plan</div></article>
-<article class="panel stat-card"><div class="muted">Matched notices</div><div class="stat">{{ active_match_count }}</div><div class="helptext">{% if matched_notice_count != active_match_count %}{{ matched_notice_count }} notices matched{% else %}Across active client profiles{% endif %}</div></article>
-<article class="panel stat-card"><div class="muted">Pending alerts</div><div class="stat">{{ pending_alerts }}</div><div class="helptext">Queued for email delivery</div></article>
+<section class="page-heading"><div><h1 class="h1">Your workspace</h1><p class="muted">What closes next, and for which client.</p></div><a class="btn" href="{% url 'profile_create' %}">New client profile</a></section>
+{% if not request.user.email_verified_at %}<section class="panel section"><div class="row"><strong>Email verification required</strong><span class="tag warning">Alerts paused</span></div><p class="muted">We can't send opportunity emails until your address is verified.</p><a href="{% url 'account_settings' %}">Open account settings</a></section>{% endif %}
+<section class="panel summary section">
+<div><div class="stat">{{ profile_count }} <small>of {{ profile_limit }}</small></div><div class="helptext">Client profiles</div></div>
+<div><div class="stat">{{ active_match_count }}</div><div class="helptext">Matched notices</div></div>
+<div><div class="stat">{{ pending_alerts }}</div><div class="helptext">Alerts waiting to send</div></div>
 </section>
-<section class="section"><div class="section-heading"><h2>Client profiles</h2><span class="subtle">{{ profile_count }} of {{ profile_limit }} used</span></div><div class="grid">
-{% for profile in profiles %}<a class="panel profile-card" href="{% url 'profile_detail' profile.id %}"><div class="row"><strong>{{ profile.name }}</strong><span class="tag {% if profile.is_active %}success{% else %}warning{% endif %}">{% if profile.is_active %}Active{% else %}Paused{% endif %}</span></div><p class="muted">{{ profile.description|default:"Monitoring requirements and matched opportunities."|truncatechars:105 }}</p><div class="helptext">{{ profile.filters.count }} filters · {{ profile.matches.count }} notices matched</div><div class="run-note">Open client workspace →</div></a>
-{% empty %}<div class="panel empty">No client profiles yet. Create one to start monitoring SAM.gov.</div>{% endfor %}
+<section class="section"><div class="section-heading"><h2>Closing soon</h2></div><div class="panel" style="padding:0">
+{% if closing_soon %}<ul class="list">{% for match in closing_soon %}{% include "core/_notice.html" with show_client=True %}{% endfor %}</ul>
+{% else %}<div class="empty">No open deadlines among your matched notices.</div>{% endif %}
 </div></section>
-<section class="section"><div class="section-heading"><h2>Latest matched notices</h2><span class="subtle">Each SAM.gov notice shown separately</span></div><div class="panel">
-{% if active_matches %}<div class="table-wrap"><table class="table"><thead><tr><th>Notice</th><th>Client</th><th>Response deadline</th></tr></thead><tbody>{% for match in active_matches %}<tr><td><a href="{{ match.notice.ui_link|default:'https://sam.gov/search/' }}" target="_blank" rel="noopener noreferrer">{{ match.notice.title|default:"Untitled notice" }}</a><div class="helptext">{{ match.notice.agency_name }} · {{ match.notice.solicitation_number }}</div></td><td>{{ match.profile.name }}</td><td>{{ match.notice.deadline_display }}</td></tr>{% endfor %}</tbody></table></div>
-{% else %}<div class="empty">No matches yet. New opportunities will appear here when your filters match.</div>{% endif %}
+<section class="section"><div class="section-heading"><h2>Client profiles</h2><span class="subtle">{{ plan.get_plan_display }} plan</span></div><div class="panel" style="padding:0">
+{% if profiles %}<ul class="list">{% for profile in profiles %}<li><a class="profile-link" href="{% url 'profile_detail' profile.id %}"><span class="row"><strong>{{ profile.name }}</strong><span class="tag {% if profile.is_active %}success{% else %}warning{% endif %}">{% if profile.is_active %}Active{% else %}Paused{% endif %}</span></span>{% if profile.description %}<span class="helptext" style="display:block">{{ profile.description|truncatechars:105 }}</span>{% endif %}<span class="helptext" style="display:block">{{ profile.filters.count }} filter{{ profile.filters.count|pluralize }}, {{ profile.matches.count }} notice{{ profile.matches.count|pluralize }} matched</span></a></li>{% endfor %}</ul>
+{% else %}<div class="empty">No client profiles yet. Create one to start monitoring SAM.gov.</div>{% endif %}
 </div></section>
+<section class="section"><details><summary>Newest matches by date posted</summary><div class="panel" style="padding:0">
+{% if active_matches %}<ul class="list">{% for match in active_matches %}{% include "core/_notice.html" with show_client=True %}{% endfor %}</ul>
+{% else %}<div class="empty">No matches yet. New opportunities appear here when your filters match.</div>{% endif %}
+</div></details></section>
 {% endblock %}

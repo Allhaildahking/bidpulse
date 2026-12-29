@@ -290,6 +290,21 @@ class Notice(models.Model):
         return ""
 
     @property
+    def time_left(self):
+        """Whole days until the stored deadline, for scanning lists."""
+        if not self.response_deadline:
+            return {"state": "none", "figure": "?", "label": "no date"}
+        remaining = self.response_deadline - timezone.now()
+        if remaining.total_seconds() <= 0:
+            return {"state": "closed", "figure": "Closed", "label": ""}
+        days = remaining.days
+        return {
+            "state": "urgent" if days < 7 else "open",
+            "figure": str(days) if days else "<1",
+            "label": "day left" if days <= 1 else "days left",
+        }
+
+    @property
     def deadline_display(self):
         """Render the source deadline without silently changing its timezone."""
         text = (self.deadline_text or "").strip()

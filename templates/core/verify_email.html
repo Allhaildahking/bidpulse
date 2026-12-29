@@ -3,17 +3,17 @@
 {% block content %}
 <section class="panel formpanel">
   {% if not valid %}
-    <div class="eyebrow">Verification link</div>
+    
     <h1 class="h1">Link invalid or expired</h1>
     <p class="muted">Request a fresh verification email from account settings.</p>
     <a class="btn secondary" href="{% url 'login' %}">Log in</a>
   {% elif verified %}
-    <div class="eyebrow">Email verified</div>
+    
     <h1 class="h1">You're verified</h1>
     <p class="muted">Your email address is confirmed. You can now receive Brassfern opportunity alerts when delivery is configured.</p>
     <a class="btn" href="{% url 'dashboard' %}">Open workspace</a>
   {% else %}
-    <div class="eyebrow">Confirm your address</div>
+    
     <h1 class="h1">Verify your email</h1>
     <p class="muted">Confirm this email address to enable Brassfern opportunity alerts.</p>
     <form method="post">

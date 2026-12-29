@@ -53,6 +53,9 @@ def dashboard(request):
     ).select_related("profile", "notice")
     unique_active_matches = ordered_notice_matches_queryset(active_match_queryset)
     active_matches = unique_active_matches[:25]
+    closing_soon = active_match_queryset.filter(
+        notice__response_deadline__gt=timezone.now()
+    ).order_by("notice__response_deadline", "notice__sam_notice_id", "pk")[:10]
     subscription = request.user.subscriptions.filter(
         status__in=[Subscription.Status.TRIALING, Subscription.Status.ACTIVE]
     ).order_by("-created_at").first()
@@ -60,6 +63,7 @@ def dashboard(request):
     context = {
         "profiles": profiles,
         "active_matches": active_matches,
+        "closing_soon": closing_soon,
         "active_match_count": unique_active_matches.count(),
         "matched_notice_count": active_match_queryset.count(),
         "profile_count": profiles.count(),
