@@ -1,10 +1,11 @@
 name: Brassfern SAM.gov daily file
 
-# Manual only until SAM.gov's terms for scheduled downloads are confirmed.
-# To run daily afterwards, add under "on:":
-#   schedule:
-#     - cron: "17 5 * * *"
+# Runs once a day (06:17 in Lagos; GitHub may start it late). The owner chose
+# to schedule it on 2026-12-29 although SAM.gov has not confirmed that
+# automated downloads are allowed. To stop it, delete the "schedule" lines.
 on:
+  schedule:
+    - cron: "17 5 * * *"
   workflow_dispatch:
 
 permissions:
