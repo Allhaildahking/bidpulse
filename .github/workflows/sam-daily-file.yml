@@ -45,3 +45,7 @@ jobs:
 
       - name: Import the daily file
         run: python manage.py import_sam_csv
+
+      - name: Delete old closed notices nobody matched
+        if: success()
+        run: python manage.py prune_old_notices
