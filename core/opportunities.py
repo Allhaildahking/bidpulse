@@ -9,6 +9,7 @@ ingested, keep distinct notice IDs distinct rather than silently merging them.
 from datetime import date
 
 from django.db.models import F
+from django.utils import timezone
 
 
 def _listing_key(match):
@@ -35,15 +36,24 @@ def group_listings(matches):
 
     Returns one match per listing, in the order the listings first appear. It is
     the most recently posted one; the rest are on its ``others`` attribute so
-    every notice and deadline stays visible. Nothing is changed in the database.
+    every notice and deadline stays visible. ``soonest`` is the notice with the
+    nearest open deadline, which decides how urgent the listing is. Nothing is
+    changed in the database.
     """
     groups = {}
     for match in matches:
         groups.setdefault(_listing_key(match), []).append(match)
+    now = timezone.now()
     result = []
     for members in groups.values():
         lead, *others = sorted(members, key=_newest_first)
         lead.others = others
+        lead.soonest = min(
+            (m.notice for m in (lead, *others)
+             if m.notice.response_deadline and m.notice.response_deadline > now),
+            key=lambda notice: notice.response_deadline,
+            default=lead.notice,
+        )
         result.append(lead)
     return result
 

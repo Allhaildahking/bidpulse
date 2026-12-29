@@ -57,8 +57,8 @@ def dashboard(request):
     now = timezone.now()
     closing_soon = sorted(
         (m for m in listings
-         if m.notice.response_deadline and m.notice.response_deadline > now),
-        key=lambda m: (m.notice.response_deadline, m.notice.sam_notice_id, m.pk),
+         if m.soonest.response_deadline and m.soonest.response_deadline > now),
+        key=lambda m: (m.soonest.response_deadline, m.notice.sam_notice_id, m.pk),
     )[:10]
     subscription = request.user.subscriptions.filter(
         status__in=[Subscription.Status.TRIALING, Subscription.Status.ACTIVE]

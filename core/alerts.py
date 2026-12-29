@@ -303,7 +303,7 @@ def _email_content(alert):
     now = timezone.now()
     tz = ZoneInfo(alert.profile.user.timezone or "America/New_York")
     html_body_rows, text_rows = build_rows(listings, tz, now)
-    closing = sum(1 for m in listings if m.notice.time_left["state"] == "urgent")
+    closing = sum(1 for m in listings if m.soonest.time_left["state"] == "urgent")
     summary = f"{len(listings)} opportunit{'y' if len(listings) == 1 else 'ies'}"
     if closing:
         summary += f", {closing} closing within 7 days"

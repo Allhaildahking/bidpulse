@@ -33,7 +33,15 @@ class GroupingTests(TestCase):
         self.assertEqual(listings, [new, other_title, *no_number])
         self.assertEqual(listings[0].others, [old])
 
+        # The older notice closes sooner, so the whole listing counts as urgent.
+        Notice.objects.filter(pk=old.notice.pk).update(
+            response_deadline=timezone.now() + timedelta(days=2)
+        )
         self.client.force_login(self.user)
+        home = self.client.get(reverse("dashboard"))
+        lead = next(m for m in home.context["closing_soon"] if m.pk == new.pk)
+        self.assertEqual(lead.soonest, old.notice)
+        self.assertContains(home, "Another notice closes sooner")
         page = self.client.get(reverse("profile_detail", args=[self.profile.pk]))
         self.assertEqual(page.context["notice_count"], 4)
         self.assertContains(page, "https://sam.gov/opp/OLD")
@@ -46,6 +54,9 @@ class GroupingTests(TestCase):
             AlertItem.objects.create(alert=alert, match=match)
         _, html_body, text_body = _email_content(alert)
         self.assertEqual(html_body.count('data-listing="1"'), 4)
+        urgent = html_body.split("Later deadlines")[0]
+        self.assertIn("opp/NEW", urgent)
+        self.assertIn("Another notice closes sooner", urgent)
         for link in ("opp/OLD", "opp/NEW"):
             self.assertIn(link, html_body)
             self.assertIn(link, text_body)

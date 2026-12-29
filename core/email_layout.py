@@ -47,12 +47,16 @@ def _deadline(notice, tz):
 def _card(match, tz):
     notice = match.notice
     e = html.escape
-    left = notice.time_left
+    left = match.soonest.time_left
     colour = RED if left["state"] == "urgent" else NAVY
     figure = "–" if left["state"] == "none" else left["figure"]
     top, office = _agency(notice.agency_name)
     number = notice.solicitation_number or "No solicitation number"
     link = _link(notice)
+    earlier = (
+        f'<div style="margin-top:6px;font-size:14px;color:{RED}"><strong>Another notice closes sooner:</strong> {e(_deadline(match.soonest, tz))}</div>'
+        if match.soonest is not notice else ""
+    )
     others = "".join(
         f'<div style="margin-top:6px;font-size:13px;color:{MUTED}">Also posted: '
         f'<a href="{e(_link(o.notice))}" style="color:{NAVY}">another notice</a>, '
@@ -68,7 +72,7 @@ def _card(match, tz):
         f'<div style="margin-top:6px;font-size:13px;color:{MUTED}">{e(top)}'
         f'{"<br>" + e(office) if office else ""}<br>{e(number)}</div>'
         f'<div style="margin-top:6px;font-size:14px;color:{colour}"><strong>Due:</strong> {e(_deadline(notice, tz))}</div>'
-        f'{others}'
+        f'{earlier}{others}'
         f'<div style="margin-top:10px"><a href="{e(link)}" style="display:inline-block;padding:8px 14px;border:1px solid {NAVY};border-radius:4px;font-size:13px;font-weight:700;color:{NAVY};text-decoration:none">View on SAM.gov</a></div>'
         f'</td></tr>'
     )
@@ -93,7 +97,7 @@ def build_rows(listings, tz: ZoneInfo, now):
     """Group listings by how soon they close, keeping their order within each."""
     cards, text = [], []
     for state, label in SECTIONS:
-        group = [m for m in listings if m.notice.time_left["state"] == state]
+        group = [m for m in listings if m.soonest.time_left["state"] == state]
         if not group:
             continue
         colour = RED if state == "urgent" else NAVY
