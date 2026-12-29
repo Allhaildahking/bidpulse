@@ -11,7 +11,7 @@
 {% else %}<div class="helptext">No stored-notice check has been recorded.</div>{% endif %}
 {% if last_successful_backfill and backfill.status != "succeeded" %}<div class="run-note">Last successful check: {{ last_successful_backfill.completed_at|date:"M d, Y H:i" }} · {{ last_successful_backfill.records_evaluated }} notices checked.</div>{% endif %}
 </article></section>
-<section class="section"><div class="section-heading"><h2>Matched notices</h2><span class="subtle">Newest first. Each SAM.gov notice is listed separately.</span></div><div class="panel" style="padding:0">
+<section class="section"><div class="section-heading"><h2>Matched notices</h2><span class="subtle">Newest first. Repeat postings are shown together.</span></div><div class="panel" style="padding:0">
 {% if matches %}<ul class="list">{% for match in matches %}{% include "core/_notice.html" %}{% endfor %}</ul>
 {% else %}<div class="empty">No matches yet. The 90-day check and scheduled SAM.gov updates will fill this list.</div>{% endif %}
 </div></section>

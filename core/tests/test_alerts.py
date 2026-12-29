@@ -423,7 +423,7 @@ class AlertPipelineTests(TestCase):
         digest = Alert.objects.get(kind=Alert.Kind.DIGEST)
         self.assertEqual(digest.items.count(), 30)
         _, html_body, text_body = _email_content(digest)
-        self.assertEqual(html_body.count("<li>"), 25)
+        self.assertEqual(html_body.count('data-listing="1"'), 25)
         self.assertIn("5 more opportunities", html_body)
         self.assertIn("5 more opportunities", text_body)
 
