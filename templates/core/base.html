@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}Brassfern{% endblock %}</title>
 <style>
-:root{color-scheme:light;--fern:#143a2e;--fern-2:#1f5442;--brass:#b08d3f;--brass-ink:#765a1b;--page:#fff;--paper:#fff;--line:#d5dcd3;--ink:#17221d;--muted:#56635b;--rust:#9c3a1f;--serif:"Iowan Old Style","Palatino Linotype",Palatino,"Noto Serif",Georgia,serif}
+:root{color-scheme:light;--fern:#143a2e;--fern-2:#1f5442;--brass:#b08d3f;--brass-ink:#765a1b;--page:#f1f3ee;--paper:#fff;--line:#d5dcd3;--ink:#17221d;--muted:#56635b;--rust:#9c3a1f;--serif:"Iowan Old Style","Palatino Linotype",Palatino,"Noto Serif",Georgia,serif}
 *{box-sizing:border-box}html{min-width:320px}body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-wrap:break-word}
 a{color:var(--fern-2);text-underline-offset:3px}a:focus-visible,button:focus-visible,.btn:focus-visible{outline:3px solid var(--brass);outline-offset:2px}
 .nav{background:var(--fern);border-bottom:3px solid var(--brass)}.navin{max-width:920px;margin:auto;padding:8px 20px;min-height:60px;display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -38,16 +38,6 @@ summary{cursor:pointer;min-height:44px;padding:8px 0;font:700 21px/1.3 var(--ser
 .footer{max-width:920px;margin:48px auto 24px;padding:0 20px;color:var(--muted);font-size:13px}
 @media(max-width:640px){.navlinks .muted{display:none}.navin{padding:8px 14px}.wrap{margin-top:20px;padding:0 14px}.footer{padding:0 14px}.page-heading>.btn{width:100%}.list{padding:0 14px}}
 @media(max-width:359px){.brand{font-size:19px}.navin{padding:8px 10px}.navlinks{gap:10px;font-size:13px}.navlinks button.secondary{padding:6px 8px}.summary .helptext{font-size:12px}.summary>div{padding:12px 8px}}
-/* flat register: rules, not cards */
-h1,h2,h3,summary,.stat{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:-.01em}h2,summary{font-size:18px}.h1{font-size:clamp(25px,5vw,32px)}
-.panel{border:0;border-top:2px solid var(--fern);border-radius:0;padding:16px 0}.formpanel{border-top:0}
-.btn,button,input,select,textarea{border-radius:3px}
-.messages li{border-radius:0}.tag{background:none;padding:0;border-radius:0;font-weight:500}.tag.success{background:none;color:var(--fern-2)}.tag.warning{background:none;color:#7a5a10}.tag.danger{background:none;color:var(--rust)}
-.list{padding:0;border-top:2px solid var(--fern)}.list>li{border-top:0;border-bottom:1px solid var(--line)}
-.notice{grid-template-columns:minmax(0,1fr) 58px}.notice>div:last-child{order:-1}.notice a{color:var(--ink);font-size:17px;line-height:1.35;display:inline-block}
-.tally,.tally.urgent,.tally.closed{border:0;padding:0;text-align:right}.tally b{font-family:inherit;font-size:26px}.tally.closed b,.tally.none b{font-size:14px}
-.group{font-size:14px;font-weight:600;margin:18px 0 6px;color:var(--muted)}.group.urgent{color:var(--rust)}
-@media(max-width:640px){.list{padding:0}}
 </style></head><body>
 <header class="nav"><div class="navin"><a class="brand" href="{% url 'dashboard' %}">Brassfern</a><nav class="navlinks">
 {% if request.user.is_authenticated %}<a href="{% url 'dashboard' %}">Workspace</a><a href="{% url 'account_settings' %}">Settings</a><span class="muted">{{ request.user.email|default:request.user.username }}</span><form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="secondary" type="submit">Log out</button></form>{% else %}<a href="{% url 'login' %}">Log in</a><a class="btn" href="{% url 'signup' %}">Create account</a>{% endif %}
