@@ -167,6 +167,15 @@ def owner_user_action(request, user_id):
         if current is None:
             current = Subscription(user=person)
         current.plan = plan
+        # A smaller plan would leave extra profiles still getting alerts, so refuse it.
+        used = person.client_profiles.filter(archived_at__isnull=True).count()
+        if used > current.profile_limit:
+            messages.error(
+                request,
+                f"Plan not changed. This account has {used} client profiles and "
+                f"{current.get_plan_display()} allows {current.profile_limit}.",
+            )
+            return redirect("owner_user", user_id=person.pk)
         current.status = Subscription.Status.ACTIVE
         current.save()
         messages.success(request, f"Plan changed to {current.get_plan_display()}.")

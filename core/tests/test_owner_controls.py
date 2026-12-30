@@ -54,6 +54,14 @@ class OwnerControlTests(TestCase):
                 self.act(self.customer, action="verify")
         self.assertEqual(mail.outbox[-1].to, ["cust@example.com"])
 
+    def test_downgrade_below_profile_count_is_refused(self):
+        Subscription.objects.create(user=self.customer, plan="pro", status="active")
+        for number in range(4):
+            ClientProfile.objects.create(user=self.customer, name=f"Client {number}")
+        self.client.force_login(self.owner)
+        self.act(self.customer, action="plan", plan="starter")
+        self.assertEqual(Subscription.objects.get().plan, "pro")
+
     def test_health_flags_a_failing_import(self):
         self.client.force_login(self.owner)
         PollingState.objects.create(
