@@ -552,3 +552,22 @@ class ApiRequestBudget(models.Model):
 
     def __str__(self):
         return f"{self.day}: {self.used}"
+
+
+class Feedback(models.Model):
+    """A customer's message to the owner, with at most one reply."""
+
+    class Kind(models.TextChoices):
+        COMPLAINT = "complaint", "Something is wrong"
+        IDEA = "idea", "Idea or request"
+        QUESTION = "question", "Question"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="feedback")
+    kind = models.CharField(max_length=12, choices=Kind.choices, default=Kind.QUESTION)
+    message = models.TextField(max_length=2000)
+    reply = models.TextField(max_length=2000, blank=True)
+    replied_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]

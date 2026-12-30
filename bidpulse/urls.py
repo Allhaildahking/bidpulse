@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import path
 
-from core import views
+from core import support, views
 from core.verification import verify_email
 
 urlpatterns = [
@@ -27,6 +27,9 @@ urlpatterns = [
     path("accounts/reset/complete/", auth_views.PasswordResetCompleteView.as_view(
         template_name="core/password_reset_complete.html"
     ), name="password_reset_complete"),
+    path("help/", support.feedback, name="feedback"),
+    path("owner/", support.owner_home, name="owner_home"),
+    path("owner/reply/<int:feedback_id>/", support.owner_reply, name="owner_reply"),
     path("", views.dashboard, name="dashboard"),
     path("profiles/new/", views.profile_create, name="profile_create"),
     path("profiles/<int:profile_id>/", views.profile_detail, name="profile_detail"),

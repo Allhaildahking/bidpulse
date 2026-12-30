@@ -1,0 +1,41 @@
+name: Brassfern make owner
+
+on:
+  workflow_dispatch:
+    inputs:
+      username:
+        description: "Your Brassfern username (not your email)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  make-owner:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DATABASE_SSL_REQUIRE: "true"
+      OWNER_USERNAME: ${{ inputs.username }}
+    steps:
+      - name: Check out trusted main-branch code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Grant owner access
+        run: python manage.py make_owner "$OWNER_USERNAME"

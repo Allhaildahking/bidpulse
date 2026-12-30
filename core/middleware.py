@@ -55,7 +55,7 @@ def _bucket_keys(request, endpoint):
     elif endpoint == "verify_email":
         # Do not store the signed verification token or email address.
         keys.append(("token", path))
-    elif endpoint in {"resend_verification", "account_delete", "profile_create", "profile_filter"}:
+    elif endpoint in {"resend_verification", "account_delete", "profile_create", "profile_filter", "feedback"}:
         user = getattr(request, "user", None)
         if user is not None and user.is_authenticated:
             keys.append(("account", str(user.pk)))
@@ -185,6 +185,8 @@ class PersistentAuthRateLimitMiddleware:
             return "resend_verification"
         if path == "/settings/delete-account/":
             return "account_delete"
+        if path == "/help/":
+            return "feedback"
         if path == "/profiles/new/":
             return "profile_create"
         if re.fullmatch(r"/profiles/\d+/", path) and request.POST.get("action") == "add_filter":

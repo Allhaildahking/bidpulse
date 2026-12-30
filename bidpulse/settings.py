@@ -147,6 +147,7 @@ BRASSFERN_TRUST_X_FORWARDED_FOR = os.environ.get(
 BRASSFERN_RATE_LIMITS = {
     "login": {"window_seconds": 15 * 60, "max_attempts": 8},
     "admin_login": {"window_seconds": 15 * 60, "max_attempts": 8},
+    "feedback": {"window_seconds": 60 * 60, "max_attempts": 5},
     "signup": {"window_seconds": 60 * 60, "max_attempts": 5},
     "password_reset": {"window_seconds": 60 * 60, "max_attempts": 5},
     "password_reset_confirm": {"window_seconds": 15 * 60, "max_attempts": 10},
