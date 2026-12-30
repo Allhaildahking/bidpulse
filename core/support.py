@@ -13,7 +13,46 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from core.forms import FeedbackForm, ReplyForm
-from core.models import Alert, ClientProfile, Feedback, User
+from core.accounts import send_verification_email
+from core.models import (
+    Alert, ApiRequestBudget, ClientProfile, Feedback, PollingState, Subscription, User,
+)
+from core.sam_csv import FEED_KEY as FILE_FEED
+from core.sam_gov import DAILY_REQUEST_LIMIT, FEED_KEY as API_FEED
+
+CURRENT = (
+    Subscription.Status.TRIALING, Subscription.Status.ACTIVE, Subscription.Status.PAST_DUE,
+)
+# How long without a success before the owner page raises a flag. The API can
+# pause for most of a day once its requests are used up.
+STALE_AFTER = {API_FEED: timedelta(hours=30), FILE_FEED: timedelta(hours=36)}
+
+
+def _health():
+    now = timezone.now()
+    rows = []
+    for key, label in ((API_FEED, "SAM.gov updates"), (FILE_FEED, "Daily file import")):
+        state = PollingState.objects.filter(feed_key=key).first()
+        last = state.last_success_at if state else None
+        failing = bool(state and state.failure_count)
+        rows.append({
+            "label": label,
+            "value": last,
+            "ok": bool(last and now - last < STALE_AFTER[key] and not failing),
+            "detail": state.last_error[:200] if failing else "",
+        })
+    budget = ApiRequestBudget.objects.filter(day=now.date()).first()
+    used = budget.used if budget else 0
+    failed = Alert.objects.filter(status=Alert.Status.FAILED)
+    latest = failed.order_by("-updated_at").first()
+    waiting = Alert.objects.filter(status=Alert.Status.PENDING).count()
+    return {
+        "feeds": rows,
+        "requests": f"{used} of {DAILY_REQUEST_LIMIT}",
+        "waiting": waiting,
+        "failed": failed.count(),
+        "failure": latest.last_error[:200] if latest else "",
+    }
 
 
 def owner_required(view):
@@ -82,7 +121,58 @@ def owner_home(request):
         ],
         "inbox": inbox,
         "users": users[:100],
+        "health": _health(),
     })
+
+
+@owner_required
+def owner_user(request, user_id):
+    person = get_object_or_404(User, pk=user_id)
+    current = person.subscriptions.filter(status__in=CURRENT).first()
+    return render(request, "core/owner_user.html", {
+        "person": person,
+        "plan": current.plan if current else Subscription.Plan.STARTER,
+        "plans": Subscription.Plan.choices,
+        "profiles": person.client_profiles.filter(archived_at__isnull=True),
+        "protected": person.is_staff or person.pk == request.user.pk,
+    })
+
+
+@owner_required
+@require_POST
+def owner_user_action(request, user_id):
+    person = get_object_or_404(User, pk=user_id)
+    action = request.POST.get("action")
+    plan = request.POST.get("plan")
+    if action in {"block", "unblock"}:
+        # Never lock out yourself or another owner from a web button.
+        if person.is_staff or person.pk == request.user.pk:
+            messages.error(request, "Owner accounts cannot be blocked here.")
+        else:
+            person.is_active = action == "unblock"
+            person.save(update_fields=["is_active"])
+            messages.success(request, "Account unblocked." if person.is_active else "Account blocked.")
+    elif action == "verify":
+        if person.email_verified_at or not person.email or not person.is_active:
+            messages.info(request, "This account does not need a verification email.")
+        else:
+            try:
+                send_verification_email(person)
+            except Exception:
+                messages.error(request, "The verification email could not be sent.")
+            else:
+                messages.success(request, "Verification email sent.")
+    elif action == "plan" and plan in Subscription.Plan.values:
+        current = person.subscriptions.filter(status__in=CURRENT).first()
+        if current is None:
+            current = Subscription(user=person)
+        current.plan = plan
+        current.status = Subscription.Status.ACTIVE
+        current.save()
+        messages.success(request, f"Plan changed to {current.get_plan_display()}.")
+    else:
+        messages.error(request, "That action is not available.")
+    return redirect("owner_user", user_id=person.pk)
 
 
 @owner_required
