@@ -1,0 +1,32 @@
+name: Brassfern keepalive
+
+on:
+  # Intentionally manual-only until the first consultant agrees to test.
+  # To activate later, uncomment:
+  # schedule:
+  #   - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check Brassfern staging health
+        run: |
+          python - <<'PY'
+          import urllib.request
+
+          url = "https://brassfern-staging.onrender.com/healthz/"
+          request = urllib.request.Request(
+              url,
+              headers={"User-Agent": "Brassfern-Keepalive/1.0"},
+          )
+          with urllib.request.urlopen(request, timeout=20) as response:
+              print(f"Brassfern staging health: HTTP {response.status}")
+              if response.status != 200:
+                  raise SystemExit("Health check failed")
+          PY
