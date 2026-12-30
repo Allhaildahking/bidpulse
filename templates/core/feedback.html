@@ -1,0 +1,5 @@
+{% extends "core/base.html" %}{% block title %}Help · Brassfern{% endblock %}{% block content %}
+<section class="panel formpanel"><h1 class="h1">Help and feedback</h1><p class="muted">Tell us what is broken or missing.</p>
+<form method="post">{% csrf_token %}{{ form.non_field_errors }}{% for field in form %}<label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{{ field.errors }}{% endfor %}<button type="submit" style="width:100%;margin-top:18px">Send message</button></form></section>
+{% if items %}<section class="section formpanel"><h2>Your messages</h2><div class="panel" style="padding:0;margin-top:10px"><ul class="list">{% for item in items %}<li><div class="helptext">{{ item.get_kind_display }}, {{ item.created_at|date:"j M Y" }}</div><div>{{ item.message|linebreaksbr }}</div>{% if item.reply %}<div class="run-note"><strong>Reply:</strong><br>{{ item.reply|linebreaksbr }}</div>{% else %}<div class="helptext">No reply yet.</div>{% endif %}</li>{% endfor %}</ul></div></section>{% endif %}
+{% endblock %}

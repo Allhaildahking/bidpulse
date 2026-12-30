@@ -4,12 +4,12 @@ from django.core.exceptions import ValidationError
 import unicodedata
 from datetime import date
 
-from core.models import ClientProfile, ProfileFilter, User
+from core.models import ClientProfile, Feedback, ProfileFilter, User
 
 
 class SignUpForm(UserCreationForm):
     email = forms.EmailField()
-    timezone = forms.CharField(initial="America/New_York", help_text="IANA timezone, e.g. America/New_York.")
+    timezone = forms.CharField(initial="America/New_York", help_text="Filled in from your device. Change it if it is wrong.")
 
     def clean_email(self):
         email = self.cleaned_data["email"].strip()
@@ -103,3 +103,15 @@ class AccountSettingsForm(forms.ModelForm):
     class Meta:
         model = User
         fields = ("email", "notification_email", "email_notifications_enabled", "timezone")
+
+
+class FeedbackForm(forms.ModelForm):
+    class Meta:
+        model = Feedback
+        fields = ("kind", "message")
+        labels = {"kind": "What is it about?", "message": "Your message"}
+        widgets = {"message": forms.Textarea(attrs={"rows": 5})}
+
+
+class ReplyForm(forms.Form):
+    reply = forms.CharField(max_length=2000, widget=forms.Textarea(attrs={"rows": 4}))
