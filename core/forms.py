@@ -79,6 +79,10 @@ class ProfileFilterForm(forms.ModelForm):
             ).exclude(pk=self.instance.pk).exists()
             if duplicate:
                 self.add_error("value", "This filter already exists for this profile.")
+            elif filter_type in {
+                ProfileFilter.FilterType.DEADLINE_FROM, ProfileFilter.FilterType.DEADLINE_TO
+            } and self.profile.filters.filter(filter_type=filter_type).exclude(pk=self.instance.pk).exists():
+                self.add_error("value", "You already have this deadline filter. Remove it first, then add the new date.")
         return cleaned
 
     class Meta:
@@ -91,6 +95,10 @@ class ProfileFilterForm(forms.ModelForm):
 
 
 class AccountSettingsForm(forms.ModelForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["email"].required = True
+
     def clean_notification_email(self):
         address = (self.cleaned_data.get("notification_email") or "").strip()
         account_email = (self.cleaned_data.get("email") or "").strip()

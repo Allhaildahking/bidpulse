@@ -262,8 +262,13 @@ def _next_utc_time(hour):
 
 
 def _next_poll_after(completed):
-    """One fresh sweep a day at 18:00 UTC; unfinished sweeps continue soon."""
-    return _next_utc_time(18) if completed else timezone.now() + timedelta(minutes=5)
+    """One fresh sweep a day at 00:00 UTC, when the request allowance resets.
+
+    A large sweep needs the whole allowance, so a later start would be skipped
+    whenever any request had already been used that day. Unfinished sweeps
+    continue soon.
+    """
+    return _next_utc_time(0) if completed else timezone.now() + timedelta(minutes=5)
 
 
 def ingest_opportunities(posted_from: date, posted_to: date, *, api_key=None, limit=250, max_pages=1, max_seconds=240, opener=urlopen, sleep=time.sleep, resume=True):

@@ -6,6 +6,7 @@ from django.core import signing
 from django.core.signing import BadSignature, SignatureExpired
 from django.contrib.auth.decorators import login_required
 from django.db import IntegrityError, transaction
+from django.db.models import Count, Q
 from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.db import connection
 from django.core.exceptions import ValidationError
@@ -46,7 +47,12 @@ def signup(request):
 def dashboard(request):
     if request.user.is_staff:
         return redirect("owner_home")
-    profiles = ClientProfile.objects.filter(user=request.user, archived_at__isnull=True)
+    profiles = ClientProfile.objects.filter(
+        user=request.user, archived_at__isnull=True
+    ).annotate(
+        filter_total=Count("filters", distinct=True),
+        match_total=Count("matches", filter=Q(matches__status=Match.Status.ACTIVE), distinct=True),
+    ).order_by("name", "id")
     active_profiles = ClientProfile.objects.filter(
         user=request.user, is_active=True, archived_at__isnull=True
     )
@@ -170,10 +176,14 @@ def profile_backfill_retry(request, profile_id):
 @login_required
 def profile_edit(request, profile_id):
     profile = get_object_or_404(ClientProfile, pk=profile_id, user=request.user, archived_at__isnull=True)
+    was_active = profile.is_active
     form = ClientProfileForm(request.POST or None, instance=profile, user=request.user)
     if request.method == "POST" and form.is_valid():
         try:
-            form.save()
+            with transaction.atomic():
+                form.save()
+                if profile.is_active and not was_active:
+                    queue_profile_backfill(profile, days=90)
         except IntegrityError:
             form.add_error("name", "A profile with this name already exists.")
         else:
