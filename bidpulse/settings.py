@@ -143,6 +143,9 @@ BRASSFERN_TRUST_X_FORWARDED_FOR = os.environ.get(
     "BRASSFERN_TRUST_X_FORWARDED_FOR", "true"
 ).lower() == "true"
 
+# Public address shown on the privacy and terms pages.
+BRASSFERN_CONTACT_EMAIL = os.environ.get("BRASSFERN_CONTACT_EMAIL", "brassfern.team@gmail.com").strip()
+
 # Fixed-window limits are shared by every web worker through PostgreSQL.
 BRASSFERN_RATE_LIMITS = {
     "login": {"window_seconds": 15 * 60, "max_attempts": 8},

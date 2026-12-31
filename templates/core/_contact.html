@@ -1,0 +1,1 @@
+To reach us, {% if contact_email %}email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>{% else %}<a href="{% url 'feedback' %}">send a message from the Help page</a> after signing in{% endif %}.
