@@ -44,6 +44,8 @@ def signup(request):
 
 @login_required
 def dashboard(request):
+    if request.user.is_staff:
+        return redirect("owner_home")
     profiles = ClientProfile.objects.filter(user=request.user, archived_at__isnull=True)
     active_profiles = ClientProfile.objects.filter(
         user=request.user, is_active=True, archived_at__isnull=True

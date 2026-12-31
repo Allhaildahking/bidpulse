@@ -1,4 +1,5 @@
 """Customer feedback, and the owner's page for reading and answering it."""
+import hashlib
 from datetime import timedelta
 from functools import wraps
 
@@ -15,7 +16,8 @@ from django.views.decorators.http import require_POST
 from core.forms import FeedbackForm, ReplyForm
 from core.accounts import send_verification_email
 from core.models import (
-    Alert, ApiRequestBudget, ClientProfile, Feedback, PollingState, Subscription, User,
+    Alert, ApiRequestBudget, ClientProfile, Feedback, PollingState, RateLimitBucket,
+    Subscription, User,
 )
 from core.sam_csv import FEED_KEY as FILE_FEED
 from core.sam_gov import DAILY_REQUEST_LIMIT, FEED_KEY as API_FEED
@@ -53,6 +55,47 @@ def _health():
         "failed": failed.count(),
         "failure": latest.last_error[:200] if latest else "",
     }
+
+
+def current_problems():
+    """What needs the owner's attention now, as {key: sentence}."""
+    health = _health()
+    problems = {}
+    for feed in health["feeds"]:
+        if not feed["ok"]:
+            last = feed["value"]
+            when = f"last worked {last:%d %b %H:%M} UTC" if last else "has never worked"
+            problems[feed["label"]] = f"{feed['label']} {when}. {feed['detail']}".strip()
+    failed = Alert.objects.filter(
+        status=Alert.Status.FAILED,
+        updated_at__gte=timezone.now() - timedelta(days=1),
+        profile__user__is_staff=False,
+    ).count()
+    if failed:
+        problems["Customer emails"] = f"Customer alert emails that failed in the last day: {failed}."
+    return problems
+
+
+def notify_owners_of_problems():
+    """Email owners about each problem at most once a day. Returns how many were sent."""
+    owners = list(User.objects.filter(
+        is_staff=True, is_active=True, email_verified_at__isnull=False
+    ).values_list("email", flat=True))
+    now = timezone.now()
+    sent = 0
+    for name, text in current_problems().items():
+        key = hashlib.sha256(f"owner-problem:{name}".encode()).hexdigest()
+        if RateLimitBucket.objects.filter(
+            key_hash=key, window_started_at__gt=now - timedelta(days=1)
+        ).exists():
+            continue
+        delivered = [_send(f"Brassfern problem: {name}", text, address) for address in owners]
+        if any(delivered):
+            RateLimitBucket.objects.update_or_create(
+                key_hash=key, defaults={"window_started_at": now, "attempts": 1}
+            )
+            sent += 1
+    return sent
 
 
 def owner_required(view):
@@ -100,28 +143,33 @@ def feedback(request):
 @owner_required
 def owner_home(request):
     week_ago = timezone.now() - timedelta(days=7)
-    users = User.objects.annotate(
+    # Owner accounts are not customers, so they never appear in the numbers.
+    users = User.objects.filter(is_staff=False).annotate(
         profile_count=Count(
             "client_profiles", filter=Q(client_profiles__archived_at__isnull=True)
         )
     ).order_by("-date_joined")
+    customers = User.objects.filter(is_staff=False, is_active=True)
     # Unanswered first, then newest.
     inbox = Feedback.objects.select_related("user").order_by(
         F("replied_at").asc(nulls_first=True), "-created_at"
     )[:50]
     return render(request, "core/owner.html", {
         "stats": [
-            ("Users", users.count()),
-            ("Verified email", users.filter(email_verified_at__isnull=False).count()),
-            ("Joined in 7 days", users.filter(date_joined__gte=week_ago).count()),
-            ("Client profiles", ClientProfile.objects.filter(archived_at__isnull=True).count()),
+            ("Customers", customers.count()),
+            ("Verified email", customers.filter(email_verified_at__isnull=False).count()),
+            ("New in 7 days", customers.filter(date_joined__gte=week_ago).count()),
+            ("Client profiles", ClientProfile.objects.filter(
+                archived_at__isnull=True, user__in=customers).count()),
             ("Alerts sent in 7 days", Alert.objects.filter(
-                status=Alert.Status.SENT, sent_at__gte=week_ago).count()),
-            ("Waiting for a reply", Feedback.objects.filter(replied_at__isnull=True).count()),
+                status=Alert.Status.SENT, sent_at__gte=week_ago,
+                profile__user__is_staff=False).count()),
+            ("Messages waiting", Feedback.objects.filter(replied_at__isnull=True).count()),
         ],
         "inbox": inbox,
         "users": users[:100],
         "health": _health(),
+        "problems": current_problems(),
     })
 
 

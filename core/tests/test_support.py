@@ -37,7 +37,7 @@ class SupportTests(TestCase):
         self.client.force_login(self.owner)
         page = self.client.get(reverse("owner_home"))
         self.assertContains(page, "Broken link")
-        self.assertEqual(dict(page.context["stats"])["Users"], 2)
+        self.assertEqual(dict(page.context["stats"])["Customers"], 1)
         self.client.post(reverse("owner_reply", args=[item.pk]), {"reply": "Fixed now"})
         self.assertEqual(mail.outbox[-1].to, ["customer@example.com"])
 

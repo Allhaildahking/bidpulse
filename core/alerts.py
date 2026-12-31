@@ -136,6 +136,7 @@ def queue_profile_alerts(now=None):
     profiles = ClientProfile.objects.filter(
         is_active=True, archived_at__isnull=True,
         user__is_active=True, user__email_notifications_enabled=True,
+        user__is_staff=False,  # Owner accounts run the service; they get no customer alerts.
         user__email_verified_at__isnull=False
     ).select_related("user").prefetch_related("filters")
 
@@ -457,6 +458,7 @@ def deliver_pending_alerts(*, limit=50, sender=None, now=None):
                 not profile.is_active
                 or profile.archived_at is not None
                 or not user.is_active
+                or user.is_staff
                 or not user.email_notifications_enabled
                 or not user.email_verified_at
                 or not current_recipient
