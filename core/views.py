@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login
 from django.core import signing
@@ -315,6 +316,11 @@ def resend_verification(request):
     else:
         messages.success(request, "Verification email sent. Check your inbox.")
     return redirect("account_settings")
+
+
+def legal_page(request, name):
+    """Privacy policy and terms, readable without an account."""
+    return render(request, f"core/{name}.html", {"contact_email": settings.BRASSFERN_CONTACT_EMAIL})
 
 
 def healthz(request):

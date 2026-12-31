@@ -42,9 +42,10 @@ summary{cursor:pointer;min-height:44px;padding:8px 0;font:700 21px/1.3 var(--ser
 .tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:12px}.tile{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:14px}.tile b{display:block;font:700 34px/1.1 var(--serif);color:var(--fern)}.tile span{font-size:13px;color:var(--muted)}
 .status{margin-top:12px;border-radius:10px;padding:14px 16px;font-weight:600;background:#dcefe2;color:#14503a}.status.bad{background:#f8e0d9;color:var(--rust)}
 @media(min-width:700px){.tiles{grid-template-columns:repeat(3,1fr)}}
+.legal{max-width:680px}.legal h2{margin-top:22px}.legal li{margin:6px 0}
 </style></head><body>
 <header class="nav"><div class="navin"><a class="brand" href="{% url 'dashboard' %}">Brassfern</a><nav class="navlinks">
 {% if request.user.is_authenticated %}{% if request.user.is_staff %}<a href="{% url 'owner_home' %}">Dashboard</a><a href="{% url 'owner_home' %}#users">Users</a><a href="{% url 'owner_home' %}#messages">Messages</a>{% else %}<a href="{% url 'dashboard' %}">Workspace</a><a href="{% url 'feedback' %}">Help</a>{% endif %}<a href="{% url 'account_settings' %}">Settings</a><span class="muted">{{ request.user.email|default:request.user.username }}</span><form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="secondary" type="submit">Log out</button></form>{% else %}<a href="{% url 'login' %}">Log in</a><a class="btn" href="{% url 'signup' %}">Create account</a>{% endif %}
 </nav></div></header>
 <main class="wrap">{% if messages %}<ul class="messages">{% for message in messages %}<li>{{ message }}</li>{% endfor %}</ul>{% endif %}{% block content %}{% endblock %}</main>
-<footer class="footer">Federal opportunities from SAM.gov. Always verify notice details and deadlines on SAM.gov.</footer></body></html>
+<footer class="footer">Federal opportunities from SAM.gov. Always verify notice details and deadlines on SAM.gov.<br><a href="{% url 'privacy' %}">Privacy policy</a> &nbsp; <a href="{% url 'terms' %}">Terms of use</a></footer></body></html>
