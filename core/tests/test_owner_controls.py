@@ -9,6 +9,8 @@ from django.utils import timezone
 from core.alerts import queue_profile_alerts
 from core.models import ClientProfile, PollingState, Subscription, User
 from core.sam_csv import FEED_KEY as FILE_FEED
+from core.sam_gov import FEED_KEY as API_FEED
+from core.support import notify_owners_of_problems
 
 
 class OwnerControlTests(TestCase):
@@ -71,3 +73,25 @@ class OwnerControlTests(TestCase):
         feed = page.context["health"]["feeds"][1]
         self.assertFalse(feed["ok"])
         self.assertContains(page, "boom")
+
+    def test_owner_is_not_a_customer(self):
+        User.objects.filter(pk=self.owner.pk).update(email_verified_at=timezone.now())
+        ClientProfile.objects.create(user=self.owner, name="Mine")
+        self.assertEqual(queue_profile_alerts()["profiles_checked"], 0)
+        self.client.force_login(self.owner)
+        self.assertRedirects(self.client.get(reverse("dashboard")), reverse("owner_home"))
+        page = self.client.get(reverse("owner_home"))
+        self.assertEqual(dict(page.context["stats"])["Customers"], 1)
+        self.assertEqual(dict(page.context["stats"])["Client profiles"], 0)
+        self.assertNotIn(self.owner, page.context["users"])
+
+    def test_problems_are_emailed_to_owners_once_a_day(self):
+        User.objects.filter(pk=self.owner.pk).update(email_verified_at=timezone.now())
+        for key in (FILE_FEED, API_FEED):
+            PollingState.objects.create(feed_key=key, last_success_at=timezone.now())
+        self.assertEqual(notify_owners_of_problems(), 0)
+        PollingState.objects.filter(feed_key=FILE_FEED).update(failure_count=1, last_error="boom")
+        with self.settings(DEFAULT_FROM_EMAIL="from@example.com"):
+            self.assertEqual(notify_owners_of_problems(), 1)
+            self.assertEqual(notify_owners_of_problems(), 0)
+        self.assertEqual([m.to for m in mail.outbox], [["boss@example.com"]])

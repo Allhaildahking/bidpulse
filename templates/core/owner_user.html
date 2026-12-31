@@ -1,5 +1,5 @@
 {% extends "core/base.html" %}{% block title %}{{ person.username }} · Brassfern{% endblock %}{% block content %}
-<section class="panel formpanel"><p><a href="{% url 'owner_home' %}">Back to owner page</a></p><h1 class="h1">{{ person.username }}</h1>
+<section class="panel formpanel"><p><a href="{% url 'owner_home' %}">Back to dashboard</a></p><h1 class="h1">{{ person.username }}</h1>
 <p class="muted">{{ person.email|default:"No email" }}<br>{% if person.email_verified_at %}Email verified{% else %}Email not verified{% endif %}. {% if person.is_active %}Account active{% else %}Account blocked{% endif %}.<br>Joined {{ person.date_joined|date:"j M Y" }}. {% if person.last_login %}Last login {{ person.last_login|date:"j M Y" }}{% else %}Never logged in{% endif %}.</p>
 <h2>Client profiles</h2><ul>{% for profile in profiles %}<li>{{ profile.name }}</li>{% empty %}<li>None</li>{% endfor %}</ul>
 <form method="post" action="{% url 'owner_user_action' person.id %}">{% csrf_token %}<input type="hidden" name="action" value="plan"><label for="plan">Plan</label><select id="plan" name="plan">{% for value, label in plans %}<option value="{{ value }}"{% if value == plan %} selected{% endif %}>{{ label }}</option>{% endfor %}</select><button type="submit" style="margin-top:8px">Save plan</button></form>

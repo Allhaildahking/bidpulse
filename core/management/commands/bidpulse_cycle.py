@@ -8,6 +8,7 @@ from core.alerts import process_alerts
 from core.backfill import process_pending_backfills
 from core.models import IngestionRun, PollingState
 from core.sam_gov import DAILY_REQUEST_LIMIT, FEED_KEY, ingest_opportunities, requests_left
+from core.support import notify_owners_of_problems
 
 
 class Command(BaseCommand):
@@ -110,6 +111,9 @@ class Command(BaseCommand):
                 f"failed={alerts['delivery']['failed']}, "
                 f"skipped={alerts['delivery']['skipped']}."
             )
+
+        if not options["skip_alerts"]:
+            self.stdout.write(f"Owner problem emails: {notify_owners_of_problems()}.")
 
         if ingestion_error is not None:
             raise CommandError(

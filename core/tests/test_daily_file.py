@@ -133,7 +133,8 @@ class DailyFileTests(TestCase):
     def test_new_notice_still_sends_an_urgent_email(self):
         Subscription.objects.create(user=self.user, plan="pro", status="active")
         self.load(csv_row("OLD"))
-        soon = f"{today() + timedelta(days=1)}T23:00:00-05:00"
+        # 24 hours from now, so the result does not depend on the time the test runs.
+        soon = (timezone.now() + timedelta(hours=24)).isoformat(timespec="seconds")
         upsert_sam_notice(api_payload("NEW", responseDeadLine=soon))
         queue_profile_alerts()
         self.assertEqual(Alert.objects.filter(kind=Alert.Kind.URGENT).count(), 1)
