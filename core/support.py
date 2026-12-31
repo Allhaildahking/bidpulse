@@ -77,24 +77,25 @@ def current_problems():
 
 
 def notify_owners_of_problems():
-    """Email owners about each problem at most once a day. Returns how many were sent."""
+    """Email each owner about each problem at most once a day. Returns emails sent."""
     owners = list(User.objects.filter(
         is_staff=True, is_active=True, email_verified_at__isnull=False
     ).values_list("email", flat=True))
     now = timezone.now()
     sent = 0
     for name, text in current_problems().items():
-        key = hashlib.sha256(f"owner-problem:{name}".encode()).hexdigest()
-        if RateLimitBucket.objects.filter(
-            key_hash=key, window_started_at__gt=now - timedelta(days=1)
-        ).exists():
-            continue
-        delivered = [_send(f"Brassfern problem: {name}", text, address) for address in owners]
-        if any(delivered):
-            RateLimitBucket.objects.update_or_create(
-                key_hash=key, defaults={"window_started_at": now, "attempts": 1}
-            )
-            sent += 1
+        for address in owners:
+            # One record per owner, so a failed send is retried for that owner only.
+            key = hashlib.sha256(f"owner-problem:{name}:{address}".encode()).hexdigest()
+            if RateLimitBucket.objects.filter(
+                key_hash=key, window_started_at__gt=now - timedelta(days=1)
+            ).exists():
+                continue
+            if _send(f"Brassfern problem: {name}", text, address):
+                RateLimitBucket.objects.update_or_create(
+                    key_hash=key, defaults={"window_started_at": now, "attempts": 1}
+                )
+                sent += 1
     return sent
 
 
