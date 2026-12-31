@@ -23,7 +23,7 @@ jobs:
       BRASSFERN_TEST_RECIPIENT: ${{ inputs.recipient }}
     steps:
       - name: Check out trusted main-branch code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
 
