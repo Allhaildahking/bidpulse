@@ -37,12 +37,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Verify database schema is current
+      - name: Apply database migrations
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
           DJANGO_DEBUG: "false"
-        run: python manage.py migrate --check
+        run: python manage.py migrate --noinput
 
       - name: Process bounded batches until queued backfills are drained
         env:

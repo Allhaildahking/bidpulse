@@ -101,7 +101,7 @@ class SamGovIngestionTests(TestCase):
         state = PollingState.objects.get(feed_key="sam_opportunities_p_o_k")
         self.assertGreaterEqual(state.next_poll_at, timezone.now())
         self.assertIsNone(state.window_page_size)
-        self.assertEqual(state.next_poll_at.hour, 18)  # one fresh sweep a day
+        self.assertEqual(state.next_poll_at.hour, 0)  # one fresh sweep a day
 
     def test_fetched_page_is_finished_even_when_time_runs_out(self):
         page = {

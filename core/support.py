@@ -25,9 +25,9 @@ from core.sam_gov import DAILY_REQUEST_LIMIT, FEED_KEY as API_FEED
 CURRENT = (
     Subscription.Status.TRIALING, Subscription.Status.ACTIVE, Subscription.Status.PAST_DUE,
 )
-# How long without a success before the owner page raises a flag. The API can
-# pause for most of a day once its requests are used up.
-STALE_AFTER = {API_FEED: timedelta(hours=30), FILE_FEED: timedelta(hours=36)}
+# How long without a success before the owner page raises a flag. The API sweep
+# runs once a day and takes several hours, so allow for a slow one.
+STALE_AFTER = {API_FEED: timedelta(hours=36), FILE_FEED: timedelta(hours=36)}
 
 
 def _health():
